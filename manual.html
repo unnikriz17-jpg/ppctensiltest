@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="cts-token" content="__CTS_TOKEN__">
+  <title>Software Debug Tool</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="debug-tool" class="debug-tool">
+    <div class="debug-tool-header">
+      <div class="debug-tool-title">
+        <h1><span data-icon="code">Software Debug Tool</span></h1>
+      </div>
+      <div class="debug-tool-status">
+        <span class="status-dot" id="debug-status-dot"></span>
+        <span class="status-text" id="debug-status-text">Disconnected</span>
+      </div>
+      <div class="debug-tool-actions">
+        <label class="debug-auto-scroll">
+          <input type="checkbox" id="auto-scroll" checked>
+          <span>Auto-scroll</span>
+        </label>
+        <button id="clear-logs" class="secondary">Clear Logs</button>
+        <button id="export-logs" class="secondary">Export Logs</button>
+        <a id="dashboard-btn" class="secondary" href="/" title="Go to main dashboard">Dashboard</a>
+      </div>
+    </div>
+
+    <div class="debug-summary">
+      <div class="summary-card" id="total-logs">0</div>
+      <div class="summary-card" id="error-count">0</div>
+      <div class="summary-card" id="warning-count">0</div>
+      <div class="summary-card" id="success-count">0</div>
+      <div class="summary-card" id="conn-fail-count">0</div>
+    </div>
+
+    <div class="debug-toolbar">
+      <input type="text" id="log-search" placeholder="Search logs...">
+      <select id="severity-filter">
+        <option value="all">All</option>
+        <option value="error">Errors</option>
+        <option value="warning">Warnings</option>
+        <option value="success">Success</option>
+        <option value="info">Info</option>
+        <option value="debug">Debug</option>
+      </select>
+      <select id="module-filter">
+        <option value="all">All Modules</option>
+      </select>
+      <select id="connection-filter">
+        <option value="all">Connection: All</option>
+      </select>
+      <label class="debug-toggle">
+        <input type="checkbox" id="pause-logging" checked>
+        <span>Pause Live</span>
+      </label>
+    </div>
+
+    <div class="debug-table-wrapper">
+      <div class="debug-empty-state" id="debug-empty-state">
+        <svg width="48" height="48" viewBox="0 0 24 24" aria-hidden="true" style="color: var(--ink-muted); margin: 20px auto;">
+          <path d="M10 6L8.59 7.17 13.17 12l-4.58 4.83-1.42-1.42L10 6z" />
+          <path d="M0 0h24v24H0V0zm0 0h24v24H0V0zm0 0h24v24H0V0zm0 0h24v24H0V0" />
+        </svg>
+        <h3>No logs yet</h3>
+        <p>Controller connection, warnings, errors, machine conditions, and status changes will appear here.</p>
+      </div>
+      <table class="debug-log-table" id="debug-log-table">
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Severity</th>
+            <th>Module</th>
+            <th>Error Code</th>
+            <th>Message</th>
+            <th>Details</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody id="debug-log-body"></tbody>
+      </table>
+    </div>
+  </div>
+  <div id="notice" class="notice" role="status" hidden><span id="notice-text"></span></div>
+  <script src="/manual.js" defer></script>
+</body>
+</html>

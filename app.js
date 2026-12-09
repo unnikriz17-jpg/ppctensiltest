@@ -1,0 +1,1773 @@
+﻿const token = document.querySelector('meta[name="cts-token"]').content;
+const $ = (id) => document.getElementById(id);
+
+document.addEventListener('click', (event) => {
+  const closeButton = event.target.closest?.('.close-dialog');
+  const dialog = closeButton?.closest('dialog') ||
+    (event.target instanceof HTMLDialogElement && event.target.open ? event.target : null);
+  if (!dialog) return;
+  if (closeButton) event.preventDefault();
+  if (dialog.id === 'calibration-dialog' && activeCalibrationRun) {
+    finishCalibrationRun('Stopped manually');
+    return;
+  }
+  if (dialog.open) dialog.close();
+}, true);
+
+const ICONS = {
+  link: {d:'<path d="M6.6 9.4l2.8-2.8M5.2 11.4l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.4-2.4a2.4 2.4 0 0 1 3.4 0M10.8 4.6l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.4 2.4a2.4 2.4 0 0 1-3.4 0"/>'},
+  unlink: {d:'<path d="M6.6 9.4l2.8-2.8M5.2 11.4l-1 1a2.4 2.4 0 0 1-3.4-3.4l2.4-2.4M10.8 4.6l1-1a2.4 2.4 0 0 1 3.4 3.4l-2.4 2.4M2.5 2.5l11 11"/>'},
+  play: {d:'<path d="M5 3.4v9.2l7.8-4.6z"/>', fill:true},
+  stop: {d:'<rect x="4" y="4" width="8" height="8" rx="1.3"/>', fill:true},
+  record: {d:'<circle cx="8" cy="8" r="4.2"/>', fill:true},
+  download: {d:'<path d="M8 2.5v7.6M4.8 7.2L8 10.4l3.2-3.2M3 13h10"/>'},
+  book: {d:'<path d="M3 3.5h4.2A1.8 1.8 0 0 1 9 5.3v9A1.8 1.8 0 0 0 7.2 13H3zM13 3.5H8.8A1.8 1.8 0 0 0 7 5.3v9a1.8 1.8 0 0 1 1.8-1.3H13z"/>'},
+  clipboard: {d:'<rect x="4" y="3.5" width="8" height="10.5" rx="1.2"/><path d="M6.2 3.5V2.3h3.6v1.2M6.2 7.2h3.6M6.2 10h3.6"/>'},
+  sliders: {d:'<path d="M3 5h10M3 8h10M3 11h10"/><circle cx="6" cy="5" r="1.4"/><circle cx="10" cy="8" r="1.4"/><circle cx="7" cy="11" r="1.4"/>'},
+  settings: {d:'<circle cx="8" cy="8" r="2.2"/><path d="M8 1.7v1.5M8 12.8v1.5M1.7 8h1.5M12.8 8h1.5M3.55 3.55l1.1 1.1M11.35 11.35l1.1 1.1M12.45 3.55l-1.1 1.1M4.65 11.35l-1.1 1.1"/>'},
+  power: {d:'<path d="M8 2v5.4"/><path d="M4.6 4.6a4.8 4.8 0 1 0 6.8 0"/>'},
+  'power-off': {d:'<path d="M8 2v5.4"/><path d="M4.6 4.6a4.8 4.8 0 0 0 6.8 6.8"/><path d="M2.5 2.5l11 11"/>'},
+  'arrow-up': {d:'<path d="M8 13V3.8M4.2 7.6L8 3.8l3.8 3.8"/>'},
+  'arrow-down': {d:'<path d="M8 3v9.2M4.2 8.4L8 12.2l3.8-3.8"/>'},
+  scale: {d:'<path d="M8 3v10M3 6h10M4.3 6L2.6 10h3.4zM11.7 6l-1.7 4h3.4zM5 13h6"/>'},
+  check: {d:'<path d="M3 8.3l3.2 3.2L13 4.7"/>'},
+  close: {d:'<path d="M4 4l8 8M12 4l-8 8"/>'},
+  plus: {d:'<path d="M8 3v10M3 8h10"/>'},
+  edit: {d:'<path d="M11.2 3.3a1.4 1.4 0 0 1 2 2L6.1 12.4l-2.8.8.8-2.8z"/>'},
+  trash: {d:'<path d="M3.2 4.5h9.6M6 4.5V3h4v1.5M4.7 4.5l.6 8.2h5.4l.6-8.2M6.6 7v3.5M9.4 7v3.5"/>'},
+  reset: {d:'<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V6h-3.5"/>'},
+  moon: {d:'<path d="M12.6 9.4A5.3 5.3 0 0 1 6.6 3.4 5.4 5.4 0 1 0 12.6 9.4z"/>'},
+  sun: {d:'<circle cx="8" cy="8" r="3"/><path d="M8 1.4v1.4M8 13.2v1.4M1.4 8h1.4M13.2 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/>'},
+  expand: {d:'<path d="M6 2H2v4M10 14h4v-4M2 2l4 4M14 14l-4-4M14 6V2h-4M6 14H2v-4M14 2l-4 4M2 14l4-4"/>'},
+  clock: {d:'<circle cx="8" cy="8" r="6"/><path d="M8 4.4V8l2.6 1.6"/>'},
+  bell: {d:'<path d="M4 11h8l-1.2-2V6a2.8 2.8 0 0 0-5.6 0v3zM6.8 13a1.2 1.2 0 0 0 2.4 0"/>'},
+  chart: {d:'<path d="M3 13V2.5M3 13h11M5.5 10.2l2.6-3.2 2.4 2.1 3.2-4.1"/>'},
+  report: {d:'<path d="M4 2.5h5l3 3V13.5H4zM9 2.5v3h3M6 8h4M6 10.5h4"/>'},
+};
+
+const CHANNEL_OPTIONS = [
+  ['displacement','Displacement'], ['long_extension','Long Extension'],
+  ['load','Load'], ['extension','Extension'], ['strain','Strain'], ['time','Time'],
+  ['single_cable','Single cable load'],
+  ['output','Output'],
+];
+const defaultChartConfig = {
+  singleChartId:'Test Curve', overlayChartId:'Overlay Curve', singleChan:'load', overlayChan:'load',
+  yAxisChannel:'load', yMin:'', yMax:'', yStep:'',
+  xAxisChannel:'strain', xMin:'', xMax:'', xStep:'',
+  singleCable:false,
+};
+let chartConfig = {...defaultChartConfig};
+const chartSampleKeys = new Set();
+let activeCalibrationCurve = null;
+let activeLotCurve = null;
+const completedCalibrationCurves = [];
+let reportOverlaySeries = [];
+const overlayParameters = ['displacement', 'load', 'strain', 'time', 'single_cable', 'long_extension', 'extension', 'output'];
+const defaultOverlayColors = {displacement:'#2056b7', load:'#0b9eb0', strain:'#d64e7b', time:'#de8a24', single_cable:'#168042', long_extension:'#8c54c7', extension:'#df6f49', output:'#a47a12'};
+let overlayColorSetup = {colors:{...defaultOverlayColors}, extras:[]};
+try {
+  const saved = JSON.parse(localStorage.getItem('cts-overlay-colors') || 'null');
+  if (saved) overlayColorSetup = {colors:{...defaultOverlayColors, ...saved.colors}, extras:Array.isArray(saved.extras) ? saved.extras.filter(key => overlayParameters.includes(key)) : []};
+} catch (_) { /* use default colors */ }
+try {
+  const savedChartConfig = localStorage.getItem('cts-chart-config');
+  if (savedChartConfig) chartConfig = {...defaultChartConfig, ...JSON.parse(savedChartConfig)};
+} catch (_) { /* keep defaults if saved setup is invalid */ }
+const allowedAxisChannels = new Set(['displacement', 'load', 'strain', 'time']);
+if (!allowedAxisChannels.has(chartConfig.xAxisChannel)) chartConfig.xAxisChannel = defaultChartConfig.xAxisChannel;
+if (!allowedAxisChannels.has(chartConfig.yAxisChannel)) chartConfig.yAxisChannel = defaultChartConfig.yAxisChannel;
+
+function iconSvg(name) {
+  const def = ICONS[name];
+  return def ? `<svg class="ico${def.fill ? ' ico-fill' : ''}" viewBox="0 0 16 16" aria-hidden="true">${def.d}</svg>` : '';
+}
+
+function applyIcons(root = document) {
+  const nodes = root.matches && root.matches('[data-icon]')
+    ? [root, ...root.querySelectorAll('[data-icon]')]
+    : root.querySelectorAll('[data-icon]');
+  nodes.forEach(el => {
+    const name = el.dataset.icon;
+    if (el.dataset.iconDone === name) return;
+    const svg = iconSvg(name);
+    if (!svg) return;
+    el.dataset.iconDone = name;
+    if (el.hasAttribute('data-icon-only')) el.innerHTML = svg;
+    else el.insertAdjacentHTML('afterbegin', svg);
+  });
+}
+
+function updateClock() {
+  $('live-clock').querySelector('span').textContent = new Date().toLocaleTimeString([], {hour12:false});
+}
+
+function updateThemeIcon() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const btn = $('theme-btn');
+  btn.innerHTML = iconSvg(dark ? 'sun' : 'moon');
+  btn.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+}
+
+let state = null;
+let config = null;
+let modalConfig = null;
+let noticeTimer = null;
+let editingStageRow = null;
+let sequence = null;
+const automaticMotionReady = true;
+const peaks = {disp:null, bext:null, load:null, strain:null};
+
+const controlUnits = {displacement:'mm/min', long_extension:'mm/s', load:'N/s', extension:'mm/s', strain:'%/s', time:'unit pending'};
+const aimUnits = {displacement:'mm', long_extension:'mm', load:'N', extension:'mm', strain:'%'};
+const channelLabels = {displacement:'Displacement', long_extension:'Long Extension', load:'Load', extension:'Extension', strain:'Strain', time:'Time'};
+const nextStepLabels = {continue:'Continue moving', hold_control:'Hold within control channel', hold_aim:'Hold within Aim channel'};
+let jogChannel = 'DISP';
+let jogSpeed = 10;
+let calibrationRows = [];
+let calibrationRowId = 0;
+let activeCalibrationRun = null;
+let calibrationLotFlow = null;
+let testBit = false;
+const SHAPE_OPTIONS = ['bar(Cylindrical)', 'Tube', 'plate(Rectangular)', 'others(Area)'];
+const DEFAULT_REPORT_TEMPLATE = [
+  {item:'Company', parameter:'BELDEN'},
+  {item:'MaterialType', parameter:'2mm SX SM G657A1 LSZH Cable ylw'},
+  {item:'Operator', parameter:'AB'},
+  {item:'RelativeHumidity', parameter:'20'},
+  {item:'Reportheader', parameter:''},
+  {item:'Model', parameter:''},
+  {item:'Standard', parameter:'GB/T 228-2002'},
+  {item:'Temperature', parameter:''},
+];
+
+function notice(message, error = false) {
+  const box = $('notice');
+  $('notice-text').textContent = message;
+  box.classList.toggle('error', error);
+  box.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { box.hidden = true; }, error ? 9000 : 5000);
+}
+
+async function post(path, body = {}, quiet = false) {
+  try {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: {'Content-Type':'application/json','X-CTS-Token':token},
+      body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!quiet) notice(result.message || (result.ok ? 'Done' : 'Request failed'), !result.ok);
+    await refresh();
+    return result;
+  } catch (error) {
+    notice(error.message, true);
+    return {ok:false};
+  }
+}
+
+function reportExportPayload() {
+  const rows = $('report-rows')?.rows?.length ? collectReportRows() : reportRowsFromConfig();
+  return {
+    report_template: rows,
+    overlay_series: reportOverlaySeries,
+    overlay_chart_title: (chartConfig.overlayChartId || '').trim() || 'Overlay chart',
+    overlay_x_label: 'Time (sec)',
+    overlay_y_label: `Load (${config?.load_unit || 'N'})`,
+  };
+}
+
+async function downloadExcelReport(event) {
+  event.preventDefault();
+  const link = event.currentTarget;
+  try {
+    const response = await fetch('/api/report.xlsx', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {'Content-Type':'application/json','X-CTS-Token':token},
+      body: JSON.stringify(reportExportPayload()),
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.includes('spreadsheetml')) {
+      let message = `Excel download failed (${response.status})`;
+      try {
+        const result = await response.json();
+        if (result.message) message = result.message;
+      } catch (_) { /* keep the HTTP error */ }
+      notice(message, true);
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement('a');
+    download.href = url;
+    download.download = link.download || 'tensiopilot_report.xlsx';
+    document.body.append(download);
+    download.click();
+    download.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    notice(`Excel download failed: ${error.message}`, true);
+  }
+}
+
+function fmt(value, digits = 4) {
+  return Number.isFinite(value) ? value.toFixed(digits) : '\u2014';
+}
+
+let speedDirty = false;
+let speedWriting = false;
+async function applySpeed() {
+  const speed = Number($('jog-speed').value);
+  if (!Number.isFinite(speed) || speed <= 0) { notice('Enter a positive jog speed', true); return; }
+  if (speedWriting) return;
+  speedWriting = true;
+  const input = $('jog-speed');
+  input.classList.add('pending-write');
+  $('speed-status').textContent = 'Writing 40001–40002…';
+  try {
+    const result = await post('/api/command', {name:'set_speed', speed});
+    if (result.ok) {
+      jogSpeed = result.speed;
+      if (Number(input.value) === speed) {
+        speedDirty = false;
+        input.value = result.speed;
+        input.classList.remove('pending-write');
+        $('speed-status').textContent = `Confirmed: ${result.speed} mm/sec · 40001–40002`;
+      }
+    } else {
+      speedDirty = true;
+      $('speed-status').textContent = 'Write failed — press OK to retry';
+    }
+  } finally { speedWriting = false; }
+}
+
+function jog(direction) {
+  if (!Number.isFinite(jogSpeed) || jogSpeed <= 0) { notice('Apply a valid speed first', true); return; }
+  post('/api/command', {name: direction, channel: jogChannel, speed: jogSpeed});
+}
+
+async function donutJog(direction, channel = jogChannel, shouldCancel = () => false) {
+  const speed = Number($('donut-jog-speed').value);
+  if (!Number.isFinite(speed) || speed <= 0) { notice('Enter a positive Donut jog speed', true); return {ok:false, message:'Invalid Donut jog speed'}; }
+  const speedResult = await post('/api/command', {name:'set_speed', speed});
+  if (shouldCancel()) return {ok:false, message:'Jog cancelled'};
+  if (!speedResult.ok) {
+    // Some PLC command maps accept speed with the jog request itself and do
+    // not expose a separate set_speed operation.
+    return post('/api/command', {name:direction, channel, speed});
+  }
+  return post('/api/command', {name:direction, channel, speed:speedResult.speed});
+}
+
+function zeroMetric(displayId, channel) {
+  post('/api/command', {name:'tare', channel});
+}
+
+function newCalibrationRow(values = {}) {
+  const {id:storedId, ...fields} = values;
+  const id = Number.isInteger(storedId) ? storedId : calibrationRowId + 1;
+  calibrationRowId = Math.max(calibrationRowId, id);
+  return {target:'', speed:'10', direction:'forward', hold:'0', elapsed:null, actualLoad:null, result:'', results:[], ...fields, id, editing:false, editBackup:null};
+}
+
+function saveCalibrationRows() {
+  try { localStorage.setItem('cts-calibration-rows', JSON.stringify(calibrationRows)); } catch (_) { /* storage optional */ }
+}
+
+function loadCalibrationRows() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('cts-calibration-rows') || 'null');
+    if (Array.isArray(saved) && saved.length) {
+      calibrationRows = saved.slice(0, 50).map(row => newCalibrationRow({
+        id:Number.isInteger(row.id) ? row.id : undefined,
+        target:typeof row.target === 'string' ? row.target : '',
+        speed:typeof row.speed === 'string' ? row.speed : '10',
+        direction:row.direction === 'backward' ? 'backward' : 'forward',
+        hold:typeof row.hold === 'string' ? row.hold : '0',
+        elapsed:Number.isFinite(row.elapsed) ? row.elapsed : null,
+        actualLoad:Number.isFinite(row.actualLoad) ? row.actualLoad : null,
+        result:typeof row.result === 'string' ? row.result : '',
+        results:Array.isArray(row.results) ? row.results.filter(item => item && Number.isFinite(item.lotIndex) && Number.isFinite(item.target)) : [],
+      }));
+      calibrationRowId = Math.max(calibrationRowId, ...calibrationRows.map(row => row.id));
+    }
+  } catch (_) { /* use a blank row */ }
+  if (!calibrationRows.length) calibrationRows = [newCalibrationRow()];
+  renderCalibrationRows();
+  renderCalibrationResults();
+}
+
+function renderCalibrationResults() {
+  const body = $('calibration-results');
+  if (!body) return;
+  body.replaceChildren();
+  const allResults = calibrationRows.flatMap((row, rowIndex) => (row.results || []).map((result, resultIndex) => ({row, rowIndex, result, resultIndex})))
+    .sort((a, b) => String(a.result.timestamp || '').localeCompare(String(b.result.timestamp || '')));
+  allResults.forEach(({row, rowIndex, result, resultIndex}) => {
+    const tr = document.createElement('tr');
+    const lotLabel = result.lotIndex ? (result.lotQuantity ? `${result.lotIndex}/${result.lotQuantity}` : String(result.lotIndex)) : 'Manual';
+    for (const value of [String(rowIndex + 1), lotLabel, `${result.target} ${config?.load_unit || 'N'}`, Number.isFinite(result.elapsed) ? result.elapsed.toFixed(2) : '—', Number.isFinite(result.actualLoad) ? `${result.actualLoad.toFixed(3)} ${config?.load_unit || 'N'}` : '—', result.status || '—']) {
+      const td = document.createElement('td'); td.textContent = value; tr.append(td);
+    }
+    const actionCell = document.createElement('td');
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'secondary remove'; remove.textContent = 'Delete'; remove.dataset.calResultDelete = 'true';
+    remove.addEventListener('click', () => {
+      row.results = (row.results || []).filter(item => item !== result);
+      saveCalibrationRows();
+      renderCalibrationResults();
+    });
+    actionCell.append(remove); tr.append(actionCell);
+    body.append(tr);
+  });
+}
+
+function renderCalibrationRows() {
+  const body = $('calibration-rows');
+  if (!body) return;
+  body.replaceChildren();
+  for (const [rowIndex, row] of calibrationRows.entries()) {
+    const tr = document.createElement('tr');
+    const programCell = document.createElement('td'); programCell.className = 'calibration-program-cell';
+    const programNumber = document.createElement('span'); programNumber.className = 'calibration-program-number'; programNumber.textContent = String(rowIndex + 1).padStart(2, '0');
+    programCell.append(programNumber);
+    const targetCell = document.createElement('td');
+    const target = document.createElement('input');
+    target.type = 'number'; target.step = 'any'; target.value = row.target; target.dataset.calField = 'target'; target.dataset.calRow = row.id; target.setAttribute('aria-label', 'Target load');
+    targetCell.append(target);
+    const timeCell = document.createElement('td');
+    const time = document.createElement('output'); time.id = `cal-time-${row.id}`; time.textContent = Number.isFinite(row.elapsed) ? row.elapsed.toFixed(2) : '—';
+    timeCell.append(time);
+    const actualCell = document.createElement('td');
+    const actual = document.createElement('output'); actual.id = `cal-load-${row.id}`; actual.textContent = Number.isFinite(row.actualLoad) ? row.actualLoad.toFixed(3) : '—';
+    actualCell.append(actual);
+    const speedCell = document.createElement('td');
+    const speed = document.createElement('input'); speed.type = 'number'; speed.min = '0.001'; speed.step = 'any'; speed.value = row.speed; speed.dataset.calField = 'speed'; speed.dataset.calRow = row.id; speed.setAttribute('aria-label', 'Jog speed in millimetres per second');
+    speedCell.append(speed);
+    const directionCell = document.createElement('td');
+    const direction = document.createElement('select'); direction.dataset.calField = 'direction'; direction.dataset.calRow = row.id; direction.setAttribute('aria-label', 'Motion direction');
+    for (const [value, label] of [['forward', 'Forward'], ['backward', 'Backward']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; direction.append(option); }
+    direction.value = row.direction; directionCell.append(direction);
+    const holdCell = document.createElement('td');
+    const hold = document.createElement('input'); hold.type = 'number'; hold.min = '0'; hold.step = 'any'; hold.value = row.hold; hold.dataset.calField = 'hold'; hold.dataset.calRow = row.id; hold.setAttribute('aria-label', 'Holding time in seconds');
+    holdCell.append(hold);
+    const editCell = document.createElement('td');
+    const actionButton = (action, label, className = 'secondary') => {
+      const button = document.createElement('button'); button.type = 'button'; button.className = className; button.textContent = label; button.dataset.calAction = action; button.dataset.calRow = row.id; button.disabled = !!activeCalibrationRun; return button;
+    };
+    if (row.editing) editCell.append(actionButton('save', 'Save', 'primary'), actionButton('cancel', 'Cancel'));
+    else editCell.append(actionButton('edit', 'Edit'), actionButton('delete', 'Delete', 'secondary remove'));
+    const resultCell = document.createElement('td'); resultCell.id = `cal-result-${row.id}`; resultCell.textContent = row.result || '—';
+    tr.append(programCell, targetCell, timeCell, actualCell, speedCell, directionCell, holdCell, editCell, resultCell);
+    body.append(tr);
+  }
+  updateCalibrationUi();
+}
+
+function currentCalibrationLoad() {
+  if (!state || !config || !state.values) return null;
+  const value = metrics(state.values, config).loadShown;
+  return Number.isFinite(value) ? value : null;
+}
+
+function updateCalibrationUi() {
+  const running = !!activeCalibrationRun;
+  const unit = config?.load_unit || 'N';
+  $('calibration-target-heading').textContent = `Target load (${unit})`;
+  $('calibration-load-heading').textContent = `Reached load (${unit})`;
+  $('calibration-lot-start-btn').textContent = 'Run LOT Calibration';
+  $('calibration-lot-start-btn').disabled = running || !!calibrationLotFlow;
+  const calibrationActive = running || !!calibrationLotFlow;
+  $('calibration-lot-stop-btn').hidden = !calibrationActive;
+  $('calibration-lot-stop-btn').disabled = !calibrationActive;
+  $('calibration-add-row-btn').disabled = running || calibrationRows.length >= 50;
+  $('calibration-save-btn').disabled = running;
+  document.querySelectorAll('[data-cal-field]').forEach(input => { input.disabled = running; });
+  document.querySelectorAll('[data-cal-action]').forEach(button => { button.disabled = running; });
+  if (running) {
+    const row = calibrationRows.find(item => item.id === activeCalibrationRun.rowId);
+    const elapsedEnd = activeCalibrationRun.reachedAt || Date.now();
+    const elapsed = activeCalibrationRun.startedAt ? Math.max(0, (elapsedEnd - activeCalibrationRun.startedAt) / 1000) : 0;
+    const time = $(`cal-time-${activeCalibrationRun.rowId}`);
+    if (time) time.textContent = elapsed.toFixed(2);
+    $('calibration-status').textContent = activeCalibrationRun.phase === 'starting'
+      ? `Starting ${activeCalibrationRun.direction} at ${activeCalibrationRun.speed} mm/s…`
+      : activeCalibrationRun.phase === 'holding'
+        ? `Holding target · ${Math.max(0, (activeCalibrationRun.holdUntil - Date.now()) / 1000).toFixed(1)} s remaining`
+        : `Running ${activeCalibrationRun.direction} at ${(activeCalibrationRun.currentSpeed ?? activeCalibrationRun.speed).toFixed(3)} mm/s · load ${currentCalibrationLoad()?.toFixed(3) ?? '—'} ${config?.load_unit || 'N'} · target ${row?.target} ${config?.load_unit || 'N'}`;
+  }
+}
+
+function startCalibrationLotFlow() {
+  if (activeCalibrationRun || calibrationLotFlow) return;
+  if (!state?.connected || !state?.measurements_connected) { notice('Connect the PLC and measurement controller first', true); return; }
+  if (!calibrationRows.length) { notice('Add at least one calibration program', true); return; }
+  const invalid = calibrationRows.findIndex(row => !Number.isFinite(Number(row.target)) || !Number.isFinite(Number(row.speed)) || Number(row.speed) <= 0 || !Number.isFinite(Number(row.hold)) || Number(row.hold) < 0);
+  if (invalid >= 0) { notice(`Program ${invalid + 1} needs a target, positive speed, and valid hold time`, true); return; }
+  const lotIndex = nextCalibrationLotNumber();
+  const lotId = String(config?.specimen_lot_id || '').trim() || 'Unassigned';
+  calibrationLotFlow = {rowIndex:0, lotIndex, lotId};
+  activeLotCurve = {lotIndex, lotId, samples:[]};
+  setFlowCalibrationStatus();
+  updateCalibrationUi();
+  runNextCalibrationProgram();
+}
+
+function nextCalibrationLotNumber() {
+  const lotId = String(config?.specimen_lot_id || '').trim() || 'Unassigned';
+  const resultsForLotId = calibrationRows.flatMap(row => (row.results || []).filter(result => result.lotId === lotId));
+  const savedLotNumbers = resultsForLotId.map(result => result.lotIndex || 0);
+  const lastSavedLot = Math.max(0, ...savedLotNumbers);
+  for (let lotIndex = 1; lotIndex <= lastSavedLot + 1; lotIndex += 1) {
+    const allProgramsComplete = calibrationRows.length > 0 && calibrationRows.every(row =>
+      (row.results || []).some(result => result.lotId === lotId && result.lotIndex === lotIndex && result.status === 'Target reached')
+    );
+    if (!allProgramsComplete) return lotIndex;
+  }
+  return lastSavedLot + 1;
+}
+
+function setFlowCalibrationStatus() {
+  if (!calibrationLotFlow) return;
+  $('calibration-status').textContent = `Calibration LOT flow · Program ${calibrationLotFlow.rowIndex + 1}/${calibrationRows.length} · ${calibrationLotFlow.lotId} · LOT ${calibrationLotFlow.lotIndex}`;
+}
+
+function runNextCalibrationProgram() {
+  if (!calibrationLotFlow || activeCalibrationRun) return;
+  setFlowCalibrationStatus();
+  const row = calibrationRows[calibrationLotFlow.rowIndex];
+  startCalibrationRun(row.id, {
+    managed:true,
+    lotIndex:calibrationLotFlow.lotIndex,
+    lotId:calibrationLotFlow.lotId,
+  }).then(started => {
+    if (!started && calibrationLotFlow) stopCalibrationLotFlow('LOT calibration stopped: program could not start');
+  });
+}
+
+function stopCalibrationLotFlow(message) {
+  calibrationLotFlow = null;
+  if (message) $('calibration-status').textContent = message;
+  updateCalibrationUi();
+}
+
+async function stopCalibrationFromToolbar() {
+  const wasLotFlow = !!calibrationLotFlow;
+  calibrationLotFlow = null;
+  if (activeCalibrationRun) {
+    await finishCalibrationRun(wasLotFlow ? 'LOT calibration stopped manually' : 'Calibration stopped manually');
+    return;
+  }
+  const result = await post('/api/command', {name:'halt', channel:jogChannel});
+  $('calibration-status').textContent = result.ok
+    ? 'LOT calibration stopped manually'
+    : `Stop failed: ${result.message || 'controller did not confirm halt'}`;
+  updateCalibrationUi();
+}
+
+async function startCalibrationRun(rowId, options = {}) {
+  if (activeCalibrationRun) return;
+  const row = calibrationRows.find(item => item.id === Number(rowId));
+  const target = Number(row?.target), speed = Number(row?.speed), hold = Number(row?.hold), startLoad = currentCalibrationLoad();
+  if (!row || !Number.isFinite(target) || !Number.isFinite(speed) || speed <= 0 || !Number.isFinite(hold) || hold < 0) { notice('Enter a target load, positive speed, and valid holding time', true); return; }
+  if (!state?.connected || !state?.measurements_connected) { notice('Connect the PLC and measurement controller first', true); return; }
+  if (!Number.isFinite(startLoad)) { notice('A live load reading is required to start', true); return; }
+  const run = {rowId:row.id, target, speed, currentSpeed:speed, speedMultiplier:1, speedChangePending:false, hold, direction:row.direction, startLoad, startedAt:null, phase:'starting', cancelled:false, managed:!!options.managed, lotIndex:options.lotIndex || null, lotId:options.lotId || config?.specimen_lot_id || 'Unassigned', lotQuantity:options.lotQuantity || null};
+  activeCalibrationRun = run;
+  activeCalibrationCurve = {rowId:row.id, programNumber:calibrationRows.findIndex(item => item.id === row.id) + 1, lotIndex:run.lotIndex, lotId:run.lotId, samples:[]};
+  updateCalibrationUi();
+  if (Math.abs(target - startLoad) < 1e-9) { beginCalibrationHold(run); return true; }
+  const motionName = run.direction === 'forward' ? 'jog_up' : 'jog_down';
+  $('donut-jog-speed').value = String(speed);
+  const motionResult = await donutJog(motionName, jogChannel, () => activeCalibrationRun !== run || run.cancelled);
+  if (activeCalibrationRun !== run || run.cancelled) return false;
+  if (!motionResult.ok) { activeCalibrationRun = null; activeCalibrationCurve = null; $('calibration-status').textContent = `Could not start motion: ${motionResult.message}`; if (state) renderCharts(state); updateCalibrationUi(); return false; }
+  run.startedAt = Date.now();
+  run.phase = 'running';
+  const time = $(`cal-time-${row.id}`); if (time) time.textContent = '0.00';
+  row.result = 'Running'; saveCalibrationRows();
+  const resultCell = $(`cal-result-${row.id}`); if (resultCell) resultCell.textContent = row.result;
+  updateCalibrationUi();
+  return true;
+}
+
+async function beginCalibrationHold(run) {
+  if (activeCalibrationRun !== run || run.cancelled) return;
+  run.phase = 'holding';
+  run.reachedAt = Date.now();
+  run.holdUntil = run.reachedAt + run.hold * 1000;
+  const stopResult = await post('/api/command', {name:'halt', channel:jogChannel});
+  if (activeCalibrationRun !== run || run.cancelled) return;
+  if (!stopResult.ok) { await finishCalibrationRun(`Target reached, but stop failed: ${stopResult.message}`); return; }
+  const row = calibrationRows.find(item => item.id === run.rowId);
+  if (row) {
+    row.elapsed = run.startedAt ? Math.max(0, (run.reachedAt - run.startedAt) / 1000) : 0;
+    row.actualLoad = currentCalibrationLoad();
+    row.result = run.hold > 0 ? 'Holding' : 'Target reached';
+    saveCalibrationRows();
+    const time = $(`cal-time-${row.id}`); if (time) time.textContent = row.elapsed.toFixed(2);
+    const load = $(`cal-load-${row.id}`); if (load && row.actualLoad !== null) load.textContent = row.actualLoad.toFixed(3);
+    const result = $(`cal-result-${row.id}`); if (result) result.textContent = row.result;
+  }
+  if (run.hold <= 0) await finishCalibrationRun('Target reached', {completed:true});
+  else { $('calibration-status').textContent = `Holding target for ${run.hold} s.`; updateCalibrationUi(); }
+}
+
+async function finishCalibrationRun(result, {completed = false} = {}) {
+  const run = activeCalibrationRun;
+  if (!run || run.phase === 'stopping') return;
+  run.phase = 'stopping'; run.cancelled = true;
+  updateCalibrationUi();
+  const stopResult = await post('/api/command', {name:'halt', channel:jogChannel});
+  const row = calibrationRows.find(item => item.id === run.rowId);
+  const actualLoad = currentCalibrationLoad();
+  const elapsed = run.startedAt ? Math.max(0, ((run.reachedAt || Date.now()) - run.startedAt) / 1000) : null;
+  if (row) {
+    if (elapsed !== null) row.elapsed = elapsed;
+    if (actualLoad !== null) row.actualLoad = actualLoad;
+    row.result = completed && stopResult.ok ? 'Target reached' : result;
+    row.results = Array.isArray(row.results) ? row.results : [];
+    row.results.push({lotIndex:run.lotIndex || 0, lotId:run.lotId, lotQuantity:run.lotQuantity || 0, target:run.target, elapsed, actualLoad, status:row.result, timestamp:new Date().toISOString()});
+    saveCalibrationRows();
+    const time = $(`cal-time-${row.id}`); if (time && row.elapsed !== null) time.textContent = row.elapsed.toFixed(2);
+    const load = $(`cal-load-${row.id}`); if (load && row.actualLoad !== null) load.textContent = row.actualLoad.toFixed(3);
+    const cell = $(`cal-result-${row.id}`); if (cell) cell.textContent = row.result;
+  }
+  if (completed && stopResult.ok && !run.managed && activeCalibrationCurve?.samples.length) {
+    completedCalibrationCurves.push({...activeCalibrationCurve, samples:[...activeCalibrationCurve.samples]});
+    if (completedCalibrationCurves.length > 50) completedCalibrationCurves.shift();
+  }
+  activeCalibrationCurve = null;
+  renderCalibrationResults();
+  activeCalibrationRun = null;
+  if (state) renderCharts(state);
+  $('calibration-status').textContent = completed
+    ? stopResult.ok ? 'Target reached; load and elapsed time saved.' : `Target reached, but stop command failed: ${stopResult.message}`
+    : stopResult.ok ? result : `${result}; stop command failed: ${stopResult.message}`;
+  updateCalibrationUi();
+  if (run.managed && calibrationLotFlow) {
+    if (completed && stopResult.ok) {
+      calibrationLotFlow.rowIndex += 1;
+      if (calibrationLotFlow.rowIndex >= calibrationRows.length) {
+        const completedLot = calibrationLotFlow.lotIndex;
+        if (completed && stopResult.ok && activeLotCurve?.samples.length) {
+          completedCalibrationCurves.push({...activeLotCurve, samples:[...activeLotCurve.samples]});
+          if (completedCalibrationCurves.length > 50) completedCalibrationCurves.shift();
+        }
+        activeLotCurve = null;
+        calibrationLotFlow = null;
+        $('calibration-status').textContent = `LOT ${completedLot} complete · click Run LOT to run the whole program again`;
+        updateCalibrationUi();
+        if (state) renderCharts(state);
+        notice(`LOT ${completedLot} calibration complete`);
+        return;
+      }
+      runNextCalibrationProgram();
+    } else {
+      stopCalibrationLotFlow(`LOT calibration stopped · ${result}`);
+    }
+  }
+}
+
+function tickCalibration() {
+  const run = activeCalibrationRun;
+  if (!run || !['running', 'holding'].includes(run.phase)) { updateCalibrationUi(); return; }
+  if (!state?.connected || !state?.measurements_connected) { finishCalibrationRun('Run interrupted: controller disconnected'); return; }
+  if (run.phase === 'holding') {
+    if (Date.now() >= run.holdUntil) finishCalibrationRun('Target reached', {completed:true});
+    else updateCalibrationUi();
+    return;
+  }
+  const load = currentCalibrationLoad();
+  if (!Number.isFinite(load)) return;
+  const reached = run.target >= run.startLoad ? load >= run.target : load <= run.target;
+  if (reached) { beginCalibrationHold(run); return; }
+  const loadSpan = run.target - run.startLoad;
+  const progress = loadSpan === 0 ? 1 : (load - run.startLoad) / loadSpan;
+  const requestedMultiplier = progress >= 0.9 ? 0.10 : progress >= 0.8 ? 0.25 : 1;
+  if (requestedMultiplier < run.speedMultiplier && !run.speedChangePending) {
+    reduceCalibrationSpeed(run, requestedMultiplier);
+  }
+  updateCalibrationUi();
+}
+
+async function reduceCalibrationSpeed(run, multiplier) {
+  if (activeCalibrationRun !== run || run.speedChangePending || multiplier >= run.speedMultiplier) return;
+  run.speedChangePending = true;
+  updateCalibrationUi();
+  const reducedSpeed = run.speed * multiplier;
+  const result = await post('/api/command', {name:'set_speed', speed:reducedSpeed});
+  if (activeCalibrationRun !== run || run.cancelled) return;
+  run.speedChangePending = false;
+  if (!result.ok) {
+    await finishCalibrationRun(`Speed reduction to ${Math.round(multiplier * 100)}% failed: ${result.message || 'Modbus write failed'}`);
+    return;
+  }
+  run.speedMultiplier = multiplier;
+  run.currentSpeed = result.speed || reducedSpeed;
+  updateCalibrationUi();
+}
+
+function seqChannel(key) {
+  if (key === 'displacement') return 'DISP';
+  if (key === 'long_extension') return 'BEXT';
+  if (key === 'extension') return 'EXT1';
+  if (key === 'load') return (config && config.load_channel) || 'LOAD1';
+  if (key === 'strain') return (config && config.strain_channel) || 'DISP';
+  return 'DISP';
+}
+
+function seqAim(key) {
+  const v = state && state.values;
+  if (!v) return null;
+  if (key === 'displacement') return v.DISP;
+  if (key === 'long_extension') return v.BEXT;
+  if (key === 'extension') return v.EXT1;
+  if (key === 'load') {
+    const raw = v[(config && config.load_channel) || 'LOAD1'];
+    return Number.isFinite(raw) ? raw * 1000 : null;
+  }
+  if (key === 'strain') {
+    const raw = v[(config && config.strain_channel) || 'DISP'];
+    const gauge = (config && config.gauge_length_mm) || 1;
+    return Number.isFinite(raw) ? raw / gauge * 100 : null;
+  }
+  return null;
+}
+
+function seqTarget(stage) {
+  const target = Number(stage.target_n);
+  if (stage.aim_channel !== 'load') return target;
+  const sign = stage.direction === 'back' ? -1 : 1;
+  return (sequence?.loadBaseline || 0) + sign * target * ((config && config.cable_quantity) || 1);
+}
+
+function loadTargetTolerance(target) {
+  return Math.max(1, Math.abs(target) * 0.01);
+}
+
+function beginLoadCorrection(target, current) {
+  const sequenceRef = sequence;
+  if (!sequenceRef || sequenceRef.commandPending) return;
+  const stage = sequenceRef.stages[sequenceRef.index];
+  const movingLoadUp = current < target;
+  const selectedFront = stage.direction !== 'back';
+  const movingAlongSelected = movingLoadUp === selectedFront;
+  const jogCommand = movingAlongSelected
+    ? (selectedFront ? 'jog_up' : 'jog_down')
+    : (selectedFront ? 'jog_down' : 'jog_up');
+  sequenceRef.commandPending = true;
+  $('donut-jog-speed').value = String(stage.speed_n_s);
+  donutJog(jogCommand, seqChannel('load')).then(result => {
+    if (!sequence || sequence !== sequenceRef || !sequence.running) return;
+    sequence.commandPending = false;
+    if (!result?.ok) finishSequence(`Load jog failed: ${result?.message || 'command failed'}`, 'error');
+  });
+}
+
+function setFlowStatus(text, kind = '') {
+  const el = $('flow-status');
+  el.textContent = text;
+  el.className = 'flow-status' + (kind ? ' ' + kind : '');
+}
+
+function highlightStage(index) {
+  [...$('stages-body').rows].forEach((row, i) => {
+    row.classList.toggle('stage-active', !!sequence && sequence.running && i === index);
+  });
+}
+
+function updateFlowButtons() {
+  const running = !!sequence && sequence.running;
+  $('flow-start-btn').disabled = running || !state || !state.measurements_connected;
+  $('flow-stop-btn').disabled = !running;
+  $('flow-start-btn').classList.toggle('active', running);
+}
+
+function advanceStage() {
+  sequence.phase = 'start';
+  sequence.channel = null;
+  sequence.direction = null;
+  sequence.holdUntil = 0;
+  sequence.holdAccumulated = 0;
+  sequence.lastHoldTick = 0;
+  sequence.commandSent = false;
+  sequence.commandPending = false;
+
+  // Complete the current stage for every LOT item before advancing to the
+  // next stage (stage-major order).
+  sequence.lotIndex += 1;
+  if (sequence.lotIndex >= sequence.lotQuantity) {
+    sequence.lotIndex = 0;
+    sequence.index += 1;
+    if (sequence.index >= sequence.stages.length) {
+      finishSequence(`Sequence complete · ${sequence.stages.length} stages × ${sequence.lotQuantity} LOT items`, 'done');
+      return;
+    }
+  }
+  sequence.loadBaseline = seqAim('load') ?? 0;
+  sequence.peakLoad = sequence.loadBaseline;
+  setFlowStatus(`LOT ${sequence.lotIndex + 1}/${sequence.lotQuantity} · stage ${sequence.index + 1}/${sequence.stages.length}`, 'running');
+  highlightStage(sequence.index);
+}
+
+function finishSequence(message, kind) {
+  if (!sequence) return;
+  sequence.running = false;
+  highlightStage(-1);
+  updateFlowButtons();
+  setFlowStatus(message, kind);
+  notice(message);
+  sequence = null;
+}
+
+function stopSequence() {
+  if (!sequence || !sequence.running) return;
+  const channel = sequence.channel;
+  sequence.running = false;
+  post('/api/command', channel ? {name:'controller_halt', channel} : {name:'controller_halt', channel:'DISP'});
+  highlightStage(-1);
+  updateFlowButtons();
+  setFlowStatus('Idle', '');
+  notice('Sequence stopped');
+  sequence = null;
+}
+
+function startSequence() {
+  if (sequence && sequence.running) return;
+  if (!state || !state.measurements_connected) { notice('Bring the measurement controller Online first', true); return; }
+  if (state.measurement_servo !== true) { notice('Power UP the servo before starting automatic stages', true); return; }
+  const stages = (config && Array.isArray(config.stages)) ? config.stages.filter(stage => stage.type !== 'enter_test') : [];
+  if (!stages.length) { notice('No control stages saved in Controls', true); return; }
+  if (stages.some(stage => stage.control_channel === 'time')) {
+    setFlowStatus('Time control is saved but its PLC program mapping is pending', 'error');
+    notice('Time control can be configured, but cannot run until its PLC program is provided', true);
+    return;
+  }
+  const loadBaseline = seqAim('load');
+  if (!Number.isFinite(loadBaseline)) { notice('A live main-page load reading is required to start the LOT sequence', true); return; }
+  // Generic Modbus jog bits do not encode a stage's control channel, speed,
+  // target, or arrival behavior. Do not run a saved recipe through them.
+  if (!automaticMotionReady) {
+    setFlowStatus('Automatic stages unavailable: controller command mapping needed', 'error');
+    notice('Saved stages cannot run until the controller Move3 units and channel mapping are verified', true);
+    return;
+  }
+  if (state.measurement_servo === false) notice('Servo is OFF - power it up before starting', true);
+  const lotQuantity = Math.max(1, Math.floor(Number(config.lot_quantity) || 1));
+  sequence = {running:true, index:0, lotIndex:0, lotQuantity, phase:'start', stages, channel:null, direction:null, holdUntil:0, holdAccumulated:0, lastHoldTick:0, loadBaseline, peakLoad:loadBaseline, commandSent:false, commandPending:false};
+  setFlowStatus(`${config.test_space || 'Front'} · LOT 1/${lotQuantity} · stage 1/${stages.length}`, 'running');
+  updateFlowButtons();
+  highlightStage(0);
+  notice('Sequence started');
+}
+
+function tickSequence() {
+  if (!sequence || !sequence.running || !state) return;
+  if (!state.measurements_connected) { finishSequence('Measurement controller went Offline', 'error'); return; }
+  const stage = sequence.stages[sequence.index];
+  if (!stage) { finishSequence('Sequence complete', 'done'); return; }
+
+  const loadNow = seqAim('load');
+  if (Number.isFinite(loadNow) && loadNow > sequence.peakLoad) sequence.peakLoad = loadNow;
+
+  if (stage.type === 'enter_test') {
+    advanceStage();
+    return;
+  }
+
+  const target = seqTarget(stage);
+  if (stage.detect_break && sequence.peakLoad >= target * 0.8 && Number.isFinite(loadNow) &&
+      loadNow < sequence.peakLoad * ((config.break_detection_percent || 50) / 100)) {
+    finishSequence('Break detected - sequence stopped', 'done');
+    return;
+  }
+
+  const current = seqAim(stage.aim_channel);
+  if (!Number.isFinite(target) || !Number.isFinite(current)) return;
+
+  if (sequence.phase === 'start') {
+    let speed = Number(stage.speed_n_s);
+    if (!Number.isFinite(speed) || speed <= 0) { finishSequence('Invalid stage speed', 'error'); return; }
+    sequence.channel = seqChannel(stage.control_channel);
+    const compare = seqChannel(stage.aim_channel);
+    const arrived = stage.next_step === 'continue' ? 0 : stage.next_step === 'hold_control' ? 1 : 2;
+    if (stage.control_channel === 'load' && stage.aim_channel === 'load' && stage.next_step !== 'continue') {
+      sequence.channel = seqChannel('load');
+      sequence.holdAccumulated = 0;
+      sequence.lastHoldTick = Date.now();
+      if (Math.abs(current - target) <= loadTargetTolerance(target)) {
+        sequence.phase = 'hold';
+        setFlowStatus(`LOT ${sequence.lotIndex + 1}/${sequence.lotQuantity} · holding at load target`, 'running');
+      } else {
+        sequence.phase = 'move';
+        beginLoadCorrection(target, current);
+      }
+      return;
+    }
+    sequence.direction = target >= current ? 'up' : 'down';
+    sequence.commandSent = true;
+    post('/api/command', {name:'move_to', channel:sequence.channel, speed, compare, dest:target, arrived})
+      .then(result => { if (!result.ok && sequence && sequence.running) finishSequence(`Automatic stage failed: ${result.message}`, 'error'); });
+    sequence.phase = 'move';
+    return;
+  }
+
+  if (sequence.phase === 'move') {
+    if (stage.control_channel === 'load' && stage.aim_channel === 'load' && stage.next_step !== 'continue') {
+      if (sequence.commandPending) return;
+      if (Math.abs(current - target) > loadTargetTolerance(target)) return;
+      post('/api/command', {name:'controller_halt', channel:sequence.channel});
+      sequence.phase = 'hold';
+      sequence.holdAccumulated = 0;
+      sequence.lastHoldTick = Date.now();
+      setFlowStatus(`LOT ${sequence.lotIndex + 1}/${sequence.lotQuantity} · holding at load target`, 'running');
+      return;
+    }
+    const reached = sequence.direction === 'up' ? current >= target : current <= target;
+    if (!reached) return;
+    post('/api/command', {name:'controller_halt', channel:sequence.channel});
+    if (stage.next_step === 'continue') { advanceStage(); return; }
+    sequence.phase = 'hold';
+    sequence.holdUntil = Date.now() + Math.max(0, Number(stage.hold_s) || 0) * 1000;
+    setFlowStatus(`LOT ${sequence.lotIndex + 1}/${sequence.lotQuantity} · holding stage ${sequence.index + 1}/${sequence.stages.length}`, 'running');
+    return;
+  }
+
+  if (sequence.phase === 'hold' && stage.control_channel === 'load' && stage.aim_channel === 'load') {
+    const now = Date.now();
+    const elapsed = Math.max(0, Math.min(1, (now - (sequence.lastHoldTick || now)) / 1000));
+    sequence.lastHoldTick = now;
+    if (Math.abs(current - target) <= loadTargetTolerance(target)) {
+      sequence.holdAccumulated += elapsed;
+      const holdSeconds = Math.max(0, Number(stage.hold_s) || 0);
+      setFlowStatus(`LOT ${sequence.lotIndex + 1}/${sequence.lotQuantity} · load hold ${Math.min(sequence.holdAccumulated, holdSeconds).toFixed(1)}/${holdSeconds}s`, 'running');
+      if (sequence.holdAccumulated >= holdSeconds) advanceStage();
+    } else {
+      sequence.phase = 'recovery';
+      beginLoadCorrection(target, current);
+      setFlowStatus(`LOT ${sequence.lotIndex + 1}/${sequence.lotQuantity} · correcting load back to target`, 'running');
+    }
+    return;
+  }
+
+  if (sequence.phase === 'recovery') {
+    if (sequence.commandPending || Math.abs(current - target) > loadTargetTolerance(target)) return;
+    post('/api/command', {name:'controller_halt', channel:sequence.channel});
+    sequence.phase = 'hold';
+    sequence.lastHoldTick = Date.now();
+    return;
+  }
+
+  if (sequence.phase === 'hold' && Date.now() >= sequence.holdUntil) advanceStage();
+}
+
+function metrics(values, cfg) {
+  const loadRaw = values[cfg.load_channel];
+  const loadN = Number.isFinite(loadRaw) ? loadRaw * 1000 : null;
+  const strainRaw = values[cfg.strain_channel];
+  const strain = Number.isFinite(strainRaw) ? strainRaw / cfg.gauge_length_mm * 100 : null;
+  const loadShown = cfg.load_unit === 'kN' ? loadRaw : loadN;
+  const cableQuantity = Number(cfg.cable_quantity);
+  const single = Number.isFinite(loadShown) && Number.isFinite(cableQuantity) && cableQuantity > 0
+    ? loadShown / cableQuantity : null;
+  return {loadN, strain, loadShown, single};
+}
+
+function openFieldEdit(dialogId, formId, field, value) {
+  $(formId).elements.namedItem(field).value = value;
+  $(dialogId).showModal();
+}
+
+function openLotEdit() {
+  openFieldEdit('lot-dialog', 'lot-form', 'specimen_lot_id', config.specimen_lot_id);
+}
+
+function openDiameterEdit() {
+  openFieldEdit('od-dialog', 'od-form', 'out_diameter_mm', config.out_diameter_mm);
+}
+
+function summarySelect(options, current, onChange) {
+  const select = document.createElement('select');
+  select.className = 'summary-select';
+  for (const option of options) {
+    const item = document.createElement('option'); item.value = option; item.textContent = option;
+    select.append(item);
+  }
+  select.value = String(current);
+  select.addEventListener('change', () => onChange(select.value));
+  return select;
+}
+
+function renderSummary(cfg) {
+  const dl = $('specimen-summary');
+  if (dl.contains(document.activeElement)) return;
+  const pairs = [
+    ['LOT ID', cfg.specimen_lot_id], ['Specimen shape', cfg.specimen_shape],
+    ['Quantity of LOT', cfg.lot_quantity], ['Out OD Diameter (mm)', `${cfg.out_diameter_mm} mm`],
+  ];
+  const editHandlers = {'LOT ID':openLotEdit, 'Out OD Diameter (mm)':openDiameterEdit};
+  dl.replaceChildren();
+  for (const [label, value] of pairs) {
+    const dt = document.createElement('dt'); dt.textContent = label;
+    const dd = document.createElement('dd'); dd.textContent = value;
+    if (editHandlers[label]) {
+      const edit = document.createElement('button'); edit.type = 'button';
+      edit.className = 'text-button lot-edit'; edit.textContent = 'Edit'; edit.dataset.icon = 'edit';
+      edit.addEventListener('click', editHandlers[label]);
+      dd.append(edit);
+    } else if (label === 'Specimen shape') {
+      dd.replaceChildren(summarySelect(SHAPE_OPTIONS, cfg.specimen_shape,
+        selected => post('/api/config', {...config, specimen_shape:selected})));
+    } else if (label === 'Quantity of LOT') {
+      const quantities = Array.from({length:50}, (_, i) => String(i + 1));
+      dd.replaceChildren(summarySelect(quantities, cfg.lot_quantity,
+        selected => post('/api/config', {...config, lot_quantity:Number(selected)})));
+    }
+    dl.append(dt, dd);
+  }
+}
+
+function renderLotRows(cfg, values) {
+  const body = $('lot-rows-body');
+  const quantity = Number.isFinite(cfg.lot_quantity) ? Math.max(0, Math.min(50, cfg.lot_quantity)) : 0;
+  const diameter = Number.isFinite(cfg.out_diameter_mm) ? fmt(cfg.out_diameter_mm, 2) : '\u2014';
+  const force = Number.isFinite(cfg.load_capacity_kn) ? fmt(cfg.load_capacity_kn * 1000, 0) : '\u2014';
+  const strain = Number.isFinite(cfg.analog_strain_percent) ? fmt(cfg.analog_strain_percent, 1) : '\u2014';
+  const longExtension = values && Number.isFinite(values.BEXT) ? fmt(values.BEXT, 2) : '\u2014';
+  const filter = (($('lot-filter') && $('lot-filter').value) || '').trim().toLowerCase();
+  body.replaceChildren();
+  let shown = 0;
+  for (let i = 0; i < 50; i++) {
+    const row = document.createElement('tr');
+    if (i >= quantity) row.className = 'inactive';
+    const number = row.insertCell();
+    const od = row.insertCell();
+    const maximumForce = row.insertCell();
+    const maximumStrain = row.insertCell();
+    const extension = row.insertCell();
+    if (i < quantity) {
+      number.textContent = String(i + 1);
+      od.textContent = diameter;
+      maximumForce.textContent = force;
+      maximumStrain.textContent = strain;
+      extension.textContent = longExtension;
+      shown += 1;
+    }
+    if (i >= quantity || (filter && !row.textContent.toLowerCase().includes(filter))) row.hidden = true;
+    body.append(row);
+  }
+  $('lot-rows-count').textContent = filter ? `${shown} matching of ${quantity} rows` : `Showing ${quantity} of 50 rows`;
+}
+
+function channelLabel(key) {
+  const found = CHANNEL_OPTIONS.find(option => option[0] === key);
+  return found ? found[1] : key;
+}
+
+function chartAxisLabel(key) {
+  const units = {displacement:'mm', long_extension:'mm', extension:'mm', load:'N', single_cable:'N', strain:'%', time:'sec'};
+  const label = channelLabel(key);
+  return units[key] ? `${label} (${units[key]})` : label;
+}
+
+function rangeText(min, max) {
+  const hasMin = min !== '' && min != null;
+  const hasMax = max !== '' && max != null;
+  if (!hasMin && !hasMax) return 'auto';
+  if (!hasMin) return `max ${max}`;
+  if (!hasMax) return `min ${min}`;
+  return `${min}–${max}`;
+}
+
+function chartAxisText(prefix, channel, min, max, step) {
+  const scale = step !== '' && step != null ? `step ${step}` : 'auto step';
+  return `${prefix} ${chartAxisLabel(channel)} · ${rangeText(min, max)} · ${scale}`;
+}
+
+function updateChartHeadings(singleYKey, overlayYKey, overlayKeys = [overlayYKey]) {
+  const cc = chartConfig;
+  $('overlay-chart-title').textContent = (cc.overlayChartId || '').trim() || 'Overlay Curve';
+  $('single-chart-title').textContent = (cc.singleChartId || '').trim() || 'Test Curve';
+  $('overlay-axis-info').textContent = `${chartAxisText('X', cc.xAxisChannel, cc.xMin, cc.xMax, cc.xStep)} · ${chartAxisText('Y', overlayYKey, cc.yMin, cc.yMax, cc.yStep)}`;
+  $('single-axis-info').textContent = `${chartAxisText('X', cc.xAxisChannel, cc.xMin, cc.xMax, cc.xStep)} · ${chartAxisText('Y', singleYKey, cc.yMin, cc.yMax, cc.yStep)}`;
+  $('overlay-chart').setAttribute('aria-label', `${chartAxisLabel(overlayYKey)} versus ${chartAxisLabel(cc.xAxisChannel)} chart`);
+  $('single-chart').setAttribute('aria-label', `${chartAxisLabel(singleYKey)} versus ${chartAxisLabel(cc.xAxisChannel)} chart`);
+}
+
+function chartSeriesValue(values, cfg, key, index) {
+  const m = metrics(values, cfg);
+  if (key === 'displacement') return values.DISP;
+  if (key === 'long_extension') return values.BEXT;
+  if (key === 'load') return m.loadN;
+  if (key === 'single_cable') return Number.isFinite(m.loadN) && cfg.cable_quantity > 0 ? m.loadN / cfg.cable_quantity : null;
+  if (key === 'extension') return values.EXT1;
+  if (key === 'output') return values.OUTPUT;
+  if (key === 'strain') return m.strain;
+  if (key === 'time') return Number.isFinite(values.SUBTIME) ? values.SUBTIME : index * 0.2;
+  return null;
+}
+
+function calibrationGraphPoints(curve, cfg, yChannel = 'load') {
+  const origin = Date.parse(curve.samples[0]?.timestamp);
+  return curve.samples.map((sample, index) => {
+    const timestamp = Date.parse(sample.timestamp);
+    const elapsed = Number.isFinite(timestamp) && Number.isFinite(origin) ? (timestamp - origin) / 1000 : index * 0.2;
+    const values = metrics(sample.values, cfg);
+    const load = yChannel === 'single_cable' ? values.single : values.loadShown;
+    return [elapsed, load];
+  }).filter(([time, load]) => Number.isFinite(time) && Number.isFinite(load));
+}
+
+function clearOverlayGraphs() {
+  if (!completedCalibrationCurves.length) return;
+  completedCalibrationCurves.length = 0;
+  reportOverlaySeries = [];
+  renderCharts(state || {history:[], config:config || {}});
+  notice('Overlay graphs cleared');
+}
+
+function drawChart(canvas, points, xLabel, yLabel, color, fixedX = null, fixedY = null, xStep = '', yStep = '', seriesList = null) {
+  const series = seriesList || [{points, color}];
+  const allPoints = series.flatMap(item => item.points);
+  const isOverlay = color === '#0b9eb0';
+  const palette = {
+    bg: '#ffffff', grid: '#e1e8ec', axis: '#8196a2',
+    label: '#203d4d', tick: '#365565', empty: '#718895',
+  };
+
+  const bound = (fixed, fallback) => fixed != null && fixed !== '' && Number.isFinite(Number(fixed)) ? Number(fixed) : fallback;
+  const xValues = allPoints.length ? allPoints.map(p => p[0]) : [0, 1];
+  const yValues = allPoints.length ? allPoints.map(p => p[1]) : [0, 1];
+  let minX = bound(fixedX && fixedX[0], Math.min(...xValues));
+  let maxX = bound(fixedX && fixedX[1], Math.max(...xValues));
+  let minY = bound(fixedY && fixedY[0], Math.min(...yValues));
+  let maxY = bound(fixedY && fixedY[1], Math.max(...yValues));
+  const xInterval = Number(xStep), yInterval = Number(yStep);
+  if (xStep && xInterval > 0) {
+    if (!fixedX || fixedX[0] === '') minX = Math.floor(minX / xInterval) * xInterval;
+    if (!fixedX || fixedX[1] === '') maxX = Math.ceil(maxX / xInterval) * xInterval;
+  }
+  if (yStep && yInterval > 0) {
+    if (!fixedY || fixedY[0] === '') minY = Math.floor(minY / yInterval) * yInterval;
+    if (!fixedY || fixedY[1] === '') maxY = Math.ceil(maxY / yInterval) * yInterval;
+  }
+  if (maxX === minX) { maxX += 1; minX -= 1; }
+  if (maxY === minY) { maxY += 1; minY -= 1; }
+  if ((!fixedY || (fixedY[0] === '' && fixedY[1] === '')) && !(yStep && yInterval > 0)) {
+    const padY = (maxY - minY) * .12; minY -= padY; maxY += padY;
+  }
+  const scrollArea = canvas.parentElement;
+  const plotWidth = xInterval > 0 ? (maxX - minX) / xInterval * 72 + 140 : scrollArea.clientWidth;
+  const plotHeight = yInterval > 0 ? (maxY - minY) / yInterval * 34 + 100 : 370;
+  canvas.style.width = `${Math.max(scrollArea.clientWidth, plotWidth)}px`;
+  canvas.style.height = `${Math.max(370, plotHeight)}px`;
+  const box = canvas.getBoundingClientRect();
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.max(100, Math.round(box.width * ratio));
+  canvas.height = Math.max(100, Math.round(box.height * ratio));
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  const width = box.width, height = box.height;
+  let left = 88, right = width - 24;
+  const top = 22, bottom = height - 62;
+  ctx.fillStyle = palette.bg; ctx.fillRect(0, 0, width, height);
+  const tickText = value => Number(value.toPrecision(6)).toLocaleString(undefined, {maximumFractionDigits: 6});
+  ctx.font = '500 14px Inter, Segoe UI, Arial';
+  const ticks = (min, max, step, available, spacing) => {
+    const maxIntervals = Math.max(1, Math.floor(available / spacing));
+    if (!(step > 0)) return Array.from({length: maxIntervals + 1}, (_, i) => min + (max - min) * i / maxIntervals);
+    const count = Math.floor((max - min) / step + 1e-9);
+    if (!Number.isFinite(count)) return Array.from({length: maxIntervals + 1}, (_, i) => min + (max - min) * i / maxIntervals);
+    const values = [];
+    for (let i = 0; i <= count; i += 1) values.push(Number((min + i * step).toPrecision(12)));
+    if (values[values.length - 1] < max - Math.abs(step) * 1e-8) values.push(max);
+    return values;
+  };
+  const yTicks = ticks(minY, maxY, yInterval, bottom - top, 30);
+  const yTickWidth = Math.max(...yTicks.map(value => ctx.measureText(tickText(value)).width));
+  const firstXWidth = ctx.measureText(tickText(minX)).width;
+  const lastXWidth = ctx.measureText(tickText(maxX)).width;
+  left = Math.max(68, Math.ceil(yTickWidth) + 36, Math.ceil(firstXWidth / 2) + 12);
+  right = width - Math.max(24, Math.ceil(lastXWidth / 2) + 12);
+  const xSpacing = Math.max(58, ctx.measureText(tickText(maxX)).width + 20);
+  const xTicks = ticks(minX, maxX, xInterval, right - left, xSpacing);
+  ctx.strokeStyle = palette.grid; ctx.lineWidth = 1; ctx.setLineDash([2, 4]);
+  for (const value of yTicks) {
+    const y = bottom - (value - minY) / (maxY - minY) * (bottom - top);
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke();
+  }
+  for (const value of xTicks) {
+    const x = left + (value - minX) / (maxX - minX) * (right - left);
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.strokeStyle = palette.axis;
+  ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.stroke();
+  for (const value of xTicks) {
+    const x = left + (value - minX) / (maxX - minX) * (right - left);
+    ctx.beginPath(); ctx.moveTo(x, bottom); ctx.lineTo(x, bottom + 3); ctx.stroke();
+  }
+  for (const value of yTicks) {
+    const y = bottom - (value - minY) / (maxY - minY) * (bottom - top);
+    ctx.beginPath(); ctx.moveTo(left - 3, y); ctx.lineTo(left, y); ctx.stroke();
+  }
+  ctx.fillStyle = palette.label; ctx.font = '600 14px Inter, Segoe UI, Arial';
+  ctx.textAlign = 'center'; ctx.fillText(xLabel, (left + right) / 2, height - 13);
+  ctx.save(); ctx.translate(20, (top + bottom) / 2); ctx.rotate(-Math.PI / 2); ctx.fillText(yLabel, 0, 0); ctx.restore();
+  ctx.fillStyle = palette.tick; ctx.font = '500 14px Inter, Segoe UI, Arial';
+  ctx.textAlign = 'right';
+  for (const [index, value] of yTicks.entries()) {
+    const y = bottom - (value - minY) / (maxY - minY) * (bottom - top);
+    if (index !== 0 && index !== yTicks.length - 1 && (y - top < 18 || bottom - y < 18)) continue;
+    ctx.fillText(tickText(value), left - 13, y + 4);
+  }
+  ctx.textAlign = 'center';
+  for (const [index, value] of xTicks.entries()) {
+    const x = left + (value - minX) / (maxX - minX) * (right - left);
+    if (index !== 0 && index !== xTicks.length - 1) {
+      const labelWidth = ctx.measureText(tickText(value)).width;
+      const firstWidth = ctx.measureText(tickText(minX)).width;
+      const lastWidth = ctx.measureText(tickText(maxX)).width;
+      if (x - left < (labelWidth + firstWidth) / 2 + 8 || right - x < (labelWidth + lastWidth) / 2 + 8) continue;
+    }
+    ctx.fillText(tickText(value), x, bottom + 24);
+  }
+  if (allPoints.length === 0) {
+    ctx.fillStyle = palette.empty; ctx.font = '500 14px Inter, Segoe UI, Arial';
+    ctx.fillText(state && state.connected ? 'No readings for selected channels' : 'Connect the controller for live readings', (left + right) / 2, (top + bottom) / 2);
+    return;
+  }
+  ctx.save();
+  ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip();
+  for (const item of series) {
+  if (!item.points.length) continue;
+  const coordinates = item.points.map(([x, y]) => [
+    left + (x - minX) / (maxX - minX) * (right - left),
+    bottom - (y - minY) / (maxY - minY) * (bottom - top),
+  ]);
+  if (coordinates.length > 1 && series.length === 1) {
+    const fill = ctx.createLinearGradient(0, top, 0, bottom);
+    fill.addColorStop(0, isOverlay ? 'rgba(11, 158, 176, 0.10)' : 'rgba(237, 121, 62, 0.10)');
+    fill.addColorStop(1, isOverlay ? 'rgba(11, 158, 176, 0.01)' : 'rgba(237, 121, 62, 0.01)');
+    ctx.beginPath(); ctx.moveTo(coordinates[0][0], bottom);
+    coordinates.forEach(([x, y]) => ctx.lineTo(x, y));
+    ctx.lineTo(coordinates[coordinates.length - 1][0], bottom); ctx.closePath();
+    ctx.fillStyle = fill; ctx.fill();
+  }
+  ctx.beginPath();
+  coordinates.forEach(([px, py], i) => {
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  });
+  ctx.strokeStyle = item.color; ctx.lineWidth = 2.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke();
+  const [lastX, lastY] = coordinates[coordinates.length - 1];
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(lastX, lastY, 5.5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = item.color; ctx.lineWidth = 2.5; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function renderCharts(snapshot) {
+  for (const sample of (snapshot.history || [])) {
+    const key = sample.timestamp;
+    if (key && !chartSampleKeys.has(key)) {
+      chartSampleKeys.add(key);
+      if (activeLotCurve && calibrationLotFlow) activeLotCurve.samples.push(sample);
+      else if (activeCalibrationCurve) activeCalibrationCurve.samples.push(sample);
+    }
+  }
+  const cc = chartConfig;
+  const yRange = [cc.yMin, cc.yMax];
+  const xRange = [cc.xMin, cc.xMax];
+  const singleYKey = 'single_cable';
+  const overlayYKey = 'single_cable';
+  const xKey = 'time';
+
+  const runColors = ['#0b9eb0', '#ed793e', '#7254c7', '#168042', '#d64e7b', '#2056b7'];
+  const completedSeries = completedCalibrationCurves.map((curve, index) => ({
+    key:curve.lotIndex ? `${curve.lotId || 'LOT ID'} · LOT ${curve.lotIndex}` : `Program ${curve.programNumber}`,
+    color:runColors[index % runColors.length],
+    points:calibrationGraphPoints(curve, snapshot.config, 'single_cable'),
+  }));
+  const overlaySeries = completedSeries;
+  $('overlay-clear-btn').disabled = completedCalibrationCurves.length === 0;
+  reportOverlaySeries = overlaySeries.map(item => ({key:item.key, color:item.color, points:item.points.map(([x, y]) => [x, y])}));
+  const currentCurve = activeLotCurve || activeCalibrationCurve;
+  const currentCurvePoints = currentCurve ? calibrationGraphPoints(currentCurve, snapshot.config, 'single_cable') : [];
+  const singleLoadLabel = `Single cable load (${snapshot.config?.load_unit || 'N'})`;
+  drawChart($('overlay-chart'), overlaySeries.flatMap(item => item.points),
+    chartAxisLabel(xKey), singleLoadLabel, '#0b9eb0',
+    xRange, yRange, cc.xStep, cc.yStep, overlaySeries);
+  const legend = $('overlay-legend');
+  legend.replaceChildren();
+  for (const item of overlaySeries) {
+    const label = document.createElement('span');
+    const swatch = document.createElement('i'); swatch.style.backgroundColor = item.color;
+    label.append(swatch, document.createTextNode(item.key));
+    legend.append(label);
+  }
+
+  drawChart($('single-chart'), currentCurvePoints,
+    chartAxisLabel(xKey), singleLoadLabel, '#ed793e', xRange, yRange, cc.xStep, cc.yStep);
+  updateChartHeadings(singleYKey, overlayYKey);
+  const singleTitle = (cc.singleChartId || '').trim() || 'Test Curve';
+  $('single-chart-title').textContent = currentCurve?.lotId ? `${singleTitle} · ${currentCurve.lotId}` : singleTitle;
+  const xInfo = `X Time (sec) · ${rangeText(cc.xMin, cc.xMax)} · ${cc.xStep ? `step ${cc.xStep}` : 'auto step'}`;
+  const yInfo = `Y ${singleLoadLabel} · ${rangeText(cc.yMin, cc.yMax)} · ${cc.yStep ? `step ${cc.yStep}` : 'auto step'}`;
+  $('overlay-axis-info').textContent = `${xInfo} · ${yInfo}`;
+  $('single-axis-info').textContent = `${xInfo} · Y ${singleLoadLabel} · ${rangeText(cc.yMin, cc.yMax)} · ${cc.yStep ? `step ${cc.yStep}` : 'auto step'}`;
+  $('overlay-chart').setAttribute('aria-label', 'Calibration single-cable load versus elapsed time overlay chart');
+  $('single-chart').setAttribute('aria-label', 'Current single-cable load versus elapsed time chart');
+}
+
+function render(snapshot) {
+  state = snapshot; config = snapshot.config;
+  if ($('system-dialog').open) updateSystemDetails();
+  const connected = snapshot.connected;
+  const connecting = snapshot.connecting;
+  $('status-dot').classList.toggle('online', connected);
+  $('status-text').textContent = connected ? 'Connected' : connecting ? 'Connectingâ€¦' : 'Disconnected';
+  $('footer-status').textContent = $('status-text').textContent;
+  $('version-text').textContent = connected ? `${snapshot.version.firmware}` : 'PLC Â· not connected';
+  const measurementStatus = !('measurements_connected' in snapshot) ? 'Measurements · restart dashboard'
+    : snapshot.measurements_connected ? 'Measurements · connected'
+    : snapshot.measurements_connecting ? 'Measurements · connecting'
+    : snapshot.measurements_error ? `Measurements · ${snapshot.measurements_error}` : 'Measurements · disconnected';
+  $('measurement-status').textContent = measurementStatus;
+  $('measurement-status').title = !('measurements_connected' in snapshot) ? 'Restart the dashboard server to load the measurement bridge' : snapshot.measurements_error || '';
+  $('measurement-status').classList.toggle('error', !!snapshot.measurements_error);
+  $('online-btn').disabled = !!snapshot.measurements_connected || !!snapshot.measurements_connecting;
+  $('offline-btn').disabled = !snapshot.measurements_connected && !snapshot.measurements_connecting;
+  $('online-btn').classList.toggle('active', !!snapshot.measurements_connected);
+  $('controller-link-indicator').textContent = snapshot.measurements_connected ? 'Controller: Online'
+    : snapshot.measurements_connecting ? 'Controller: Connecting'
+    : snapshot.measurements_error ? `Controller: ${snapshot.measurements_error}` : 'Controller: Offline';
+  $('controller-link-indicator').classList.toggle('active', !!snapshot.measurements_connected);
+  const modbus = snapshot.connected && snapshot.modbus;
+  $('modbus-data').textContent = modbus ? `Velocity: ${modbus.velocity}` : 'Velocity: —';
+  $('connect-btn').disabled = connected || connecting;
+  $('disconnect-btn').disabled = !connected && !connecting && !snapshot.measurements_connected && !snapshot.measurements_connecting;
+  $('halt-btn').disabled = !connected;
+  const servoControlConnected = connected || !!snapshot.measurements_connected;
+  $('servo-on-btn').disabled = !servoControlConnected;
+  $('servo-off-btn').disabled = !servoControlConnected;
+  $('test-toggle-btn').disabled = !connected;
+  $('jog-forward-btn').disabled = !connected;
+  $('jog-backward-btn').disabled = !connected;
+  $('jog-stop-btn').disabled = !connected;
+  $('donut-forward-btn').disabled = !connected;
+  $('donut-backward-btn').disabled = !connected;
+  $('donut-stop-btn').disabled = !connected;
+  $('donut-jog-speed').disabled = !connected;
+  $('donut-servo-on-btn').disabled = !servoControlConnected;
+  $('donut-servo-off-btn').disabled = !servoControlConnected;
+  $('tare-btn').disabled = !snapshot.measurements_connected;
+  $('jog-speed').disabled = !connected;
+  $('jog-channel').disabled = !connected;
+  $('jog-ok-btn').disabled = !connected || speedWriting;
+  $('disp-zero-btn').disabled = !snapshot.measurements_connected;
+  $('bext-zero-btn').disabled = !snapshot.measurements_connected;
+  $('load-zero-btn').disabled = !snapshot.measurements_connected;
+  $('strain-zero-btn').disabled = !snapshot.measurements_connected;
+  ['calibration-disp-zero-btn', 'calibration-bext-zero-btn', 'calibration-load-zero-btn', 'calibration-strain-zero-btn']
+    .forEach(id => { $(id).disabled = !snapshot.measurements_connected; });
+  const servoKnown = connected || !!snapshot.measurements_connected;
+  const servoOn = connected ? snapshot.servo === true : snapshot.measurement_servo === true;
+  $('servo-status').textContent = servoKnown ? (servoOn ? 'ON' : 'OFF') : 'Unknown';
+  $('servo-on-btn').classList.toggle('active', servoKnown && servoOn);
+  $('servo-off-btn').classList.toggle('active', servoKnown && !servoOn);
+  $('test-toggle-btn').classList.toggle('active', connected && servoOn);
+  $('test-toggle-btn').querySelector('span').textContent = connected && servoOn ? 'Test ON' : 'Test OFF';
+  $('jog-forward-btn').classList.toggle('active', connected && !!snapshot.modbus?.forward);
+  $('jog-backward-btn').classList.toggle('active', connected && !!snapshot.modbus?.reverse);
+  $('donut-forward-btn').classList.toggle('active', connected && !!snapshot.modbus?.forward);
+  $('donut-backward-btn').classList.toggle('active', connected && !!snapshot.modbus?.reverse);
+  $('donut-servo-on-btn').classList.toggle('active', servoKnown && servoOn);
+  $('donut-servo-off-btn').classList.toggle('active', servoKnown && !servoOn);
+  if (connected && snapshot.modbus && !speedDirty && !speedWriting) {
+    jogSpeed = snapshot.modbus.velocity;
+    $('jog-speed').value = jogSpeed;
+    $('speed-status').textContent = `PLC: ${jogSpeed} mm/sec · 40001–40002`;
+  }
+  const v = snapshot.values, m = metrics(v, config);
+  $('m-disp').textContent = fmt(v.DISP);
+  $('m-bext').textContent = fmt(v.BEXT);
+  $('m-load').textContent = fmt(m.loadShown);
+  $('m-single').textContent = fmt(m.single);
+  $('m-strain').textContent = fmt(m.strain);
+  $('m-time').textContent = fmt(v.SUBTIME, 1);
+  if (Number.isFinite(v.DISP)) peaks.disp = Math.max(peaks.disp || -Infinity, v.DISP);
+  if (Number.isFinite(v.BEXT)) peaks.bext = Math.max(peaks.bext || -Infinity, v.BEXT);
+  if (Number.isFinite(m.loadN)) peaks.load = Math.max(peaks.load || -Infinity, m.loadN);
+  if (Number.isFinite(m.strain)) peaks.strain = Math.max(peaks.strain || -Infinity, m.strain);
+  $('peak-disp').textContent = `Peak ${fmt(peaks.disp)}`;
+  $('peak-bext').textContent = `Peak ${fmt(peaks.bext)}`;
+  $('peak-load').textContent = `Peak ${fmt(peaks.load, 0)}`;
+  $('peak-strain').textContent = `Peak ${fmt(peaks.strain, 2)}`;
+  $('load-unit').textContent = config.load_unit;
+  $('single-unit').textContent = config.load_unit;
+  renderSummary(config); renderLotRows(config, v); renderCharts(snapshot); applyIcons($('specimen-summary'));
+  updateCalibrationUi();
+  if (snapshot.error && snapshot.error !== render.lastError) notice(snapshot.error, true);
+  render.lastError = snapshot.error;
+  if (snapshot.measurements_error && snapshot.measurements_error !== render.lastMeasurementError) notice(snapshot.measurements_error, true);
+  render.lastMeasurementError = snapshot.measurements_error;
+}
+
+async function refresh() {
+  if (refresh.inFlight) return;
+  refresh.inFlight = true;
+  try {
+    const response = await fetch('/api/state', {cache:'no-store'});
+    const snapshot = await response.json();
+    render(snapshot);
+    restoreConnections(snapshot);
+  }
+  catch (error) { notice('Dashboard server is unavailable', true); }
+  finally { refresh.inFlight = false; }
+}
+
+const connectionIntentKey = 'cts-dashboard-connection-intent';
+function readConnectionIntent() {
+  try { return JSON.parse(localStorage.getItem(connectionIntentKey) || '{}'); }
+  catch { return {}; }
+}
+function saveConnectionIntent(intent) {
+  localStorage.setItem(connectionIntentKey, JSON.stringify(intent));
+}
+async function restoreConnections(snapshot) {
+  if (restoreConnections.inFlight) return;
+  restoreConnections.inFlight = true;
+  let intent = readConnectionIntent();
+  try {
+    if (!intent.plc && !intent.measurements && (snapshot.connected || snapshot.measurements_connected)) {
+      intent = {plc: !!snapshot.connected, measurements: !!snapshot.measurements_connected};
+      saveConnectionIntent(intent);
+      return;
+    }
+    if (!intent.plc && !intent.measurements) return;
+    if (intent.plc && !snapshot.connected && !snapshot.connecting) await post('/api/connect', {}, true);
+    if (intent.measurements && !snapshot.measurements_connected && !snapshot.measurements_connecting) await post('/api/controller/online', {}, true);
+  } catch (error) {
+    notice('Could not restore controller connections. Retrying.', true);
+  } finally {
+    restoreConnections.inFlight = false;
+  }
+}
+
+function openSpecimen() {
+  modalConfig = structuredClone(config);
+  const form = $('specimen-form');
+  for (const element of form.elements) {
+    if (!element.name || !(element.name in modalConfig)) continue;
+    if (element.type === 'checkbox') element.checked = !!modalConfig[element.name];
+    else element.value = modalConfig[element.name];
+  }
+  $('specimen-dialog').showModal();
+}
+
+function normalizeStage(stage) {
+  if (stage.type === 'enter_test') return {type:'enter_test'};
+  return {
+    type:'target_load', control_channel:stage.control_channel || 'load',
+    speed_n_s:Number(stage.speed_n_s), direction:stage.direction === 'back' ? 'back' : 'front', aim_channel:stage.aim_channel || 'load',
+    target_n:Number(stage.target_n), next_step:stage.next_step || 'hold_aim',
+    hold_s:Number(stage.hold_s),
+    detect_break:stage.detect_break === true ? true : stage.detect_break === false ? false : null,
+  };
+}
+
+function stageDescription(stage) {
+  const speed = `${stage.speed_n_s} ${controlUnits[stage.control_channel]}`;
+  const aimUnit = stage.aim_channel === 'load' ? 'N per cable' : aimUnits[stage.aim_channel];
+  const direction = stage.direction === 'back' ? 'Back · Donut Backward' : 'Front · Donut Forward';
+  const total = stage.aim_channel === 'load'
+    ? ` (${stage.direction === 'back' ? '−' : '+'}${stage.target_n * config.cable_quantity} N from LOT start load)`
+    : '';
+  const hold = stage.next_step === 'continue' ? '' : ` for ${stage.hold_s} s`;
+  const breakSetting = stage.detect_break === null ? 'not confirmed' : stage.detect_break ? 'on' : 'off';
+  return `${channelLabels[stage.control_channel]} control (${speed}), ${direction}, aim ${channelLabels[stage.aim_channel]} ${stage.target_n} ${aimUnit}${total}; ${nextStepLabels[stage.next_step]}${hold}; detect break ${breakSetting}`;
+}
+
+function renderStageRow(row) {
+  const stage = row.stageValue;
+  row.replaceChildren();
+  const number = row.insertCell(); number.className = 'stage-number';
+  row.insertCell().textContent = stage.type === 'enter_test' ? 'Enter test' : 'Fixed position move';
+  const content = row.insertCell(); content.className = 'stage-description';
+  content.textContent = stage.type === 'enter_test' ? 'Enter test stage; start plotting curve' : stageDescription(stage);
+  const actions = row.insertCell(); actions.className = 'stage-actions';
+  if (stage.type !== 'enter_test') {
+    const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'secondary'; edit.textContent = 'Edit'; edit.dataset.icon = 'edit';
+    edit.addEventListener('click', () => openCommand(row)); actions.append(edit);
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'secondary remove'; remove.title = 'Delete stage'; remove.textContent = 'Delete'; remove.dataset.icon = 'trash';
+    remove.addEventListener('click', () => { row.remove(); renumberStages(); }); actions.append(remove);
+    applyIcons(actions);
+  }
+}
+
+function appendStage(stage) {
+  const row = document.createElement('tr');
+  row.stageValue = normalizeStage(stage);
+  renderStageRow(row);
+  $('stages-body').append(row);
+  renumberStages();
+}
+
+function renumberStages() { [...$('stages-body').rows].forEach((row, i) => { row.querySelector('.stage-number').textContent = i + 1; }); }
+
+function openControls() {
+  $('stages-body').replaceChildren();
+  for (const stage of config.stages) {
+    if (stage.type !== 'enter_test') appendStage(stage);
+  }
+  $('controls-dialog').showModal();
+}
+
+function updateSystemDetails() {
+  if (document.activeElement !== $('testing-folder-path')) $('testing-folder-path').value = state?.config?.testing_data_folder || '';
+  $('system-connection').textContent = state?.connected ? 'Connected' : state?.connecting ? 'Connecting' : 'Disconnected';
+  $('system-controller').textContent = state?.version?.firmware || '—';
+  $('system-measurements').textContent = state && !('measurements_connected' in state) ? 'Restart dashboard to enable measurements' : state?.measurements_connected ? 'Connected' : state?.measurements_connecting ? 'Connecting' : state?.measurements_error || 'Disconnected';
+  $('system-measurement-controller').textContent = state?.measurement_version?.firmware || `COM${state?.config?.bridge_port || 1} · ${state?.config?.bridge_baud || 115200} baud`;
+  $('system-reading').textContent = state?.timestamp ? new Date(state.timestamp).toLocaleString() : '—';
+  const channelGrid = $('system-channel-values');
+  channelGrid.replaceChildren();
+  for (const name of ['DISP', 'BEXT', 'LOAD1', 'EXT1', 'LOAD2', 'EXT2', 'EXT3', 'SUBTIME', 'OUTPUT', 'LOAD3']) {
+    const row = document.createElement('div');
+    const label = document.createElement('span'); label.textContent = name;
+    const reading = document.createElement('strong');
+    const value = state?.values?.[name];
+    reading.textContent = Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 4}) : '—';
+    row.append(label, reading); channelGrid.append(row);
+  }
+}
+
+function initCurveColorSetup() {
+  const rows = $('curve-color-rows');
+  rows.replaceChildren();
+  for (const [index, key] of overlayParameters.entries()) {
+    const row = document.createElement('div'); row.className = 'curve-color-row';
+    const label = document.createElement('label');
+    const enabled = document.createElement('input'); enabled.type = 'checkbox';
+    enabled.checked = key === chartConfig.yAxisChannel || overlayColorSetup.extras.includes(key);
+    enabled.disabled = key === chartConfig.yAxisChannel;
+    enabled.addEventListener('change', () => {
+      overlayColorSetup.extras = overlayParameters.filter(parameter => parameter !== chartConfig.yAxisChannel && rows.querySelector(`[data-parameter="${parameter}"]`)?.checked);
+      saveCurveColorSetup();
+    });
+    enabled.dataset.parameter = key;
+    label.append(enabled, document.createTextNode(`Curve No.${index + 1} · ${chartAxisLabel(key)}`));
+    const color = document.createElement('input'); color.type = 'color'; color.value = overlayColorSetup.colors[key];
+    color.setAttribute('aria-label', `${channelLabel(key)} curve color`);
+    color.addEventListener('input', () => { overlayColorSetup.colors[key] = color.value; saveCurveColorSetup(); });
+    row.append(label, color); rows.append(row);
+  }
+}
+
+function saveCurveColorSetup() {
+  try { localStorage.setItem('cts-overlay-colors', JSON.stringify(overlayColorSetup)); } catch (_) { /* storage optional */ }
+  renderCharts(state || {history: [], config: {}});
+}
+
+function openChart() {
+  const form = $('chart-form');
+  for (const el of form.elements) {
+    if (!el.name || !(el.name in chartConfig)) continue;
+    if (el.type === 'checkbox') el.checked = !!chartConfig[el.name];
+    else el.value = chartConfig[el.name];
+  }
+  applyIcons(form);
+  $('chart-dialog').showModal();
+}
+
+function reportRowsFromConfig() {
+  const rows = config?.report_template;
+  return Array.isArray(rows) && rows.length
+    ? rows.map(row => ({item:String(row.item || ''), parameter:String(row.parameter || '')}))
+    : structuredClone(DEFAULT_REPORT_TEMPLATE);
+}
+
+function renderReportRows(rows) {
+  const body = $('report-rows');
+  body.replaceChildren();
+  const source = rows.slice(0, 20);
+  while (source.length < 20) source.push({item:'', parameter:''});
+  source.forEach((row, index) => {
+    const tr = document.createElement('tr');
+    const number = document.createElement('td'); number.textContent = String(index + 1);
+    const itemCell = document.createElement('td');
+    const item = document.createElement('input'); item.type = 'text'; item.maxLength = 80; item.value = row.item;
+    item.dataset.reportField = 'item'; item.setAttribute('aria-label', `Report item ${index + 1}`);
+    const valueCell = document.createElement('td');
+    const parameter = document.createElement('input'); parameter.type = 'text'; parameter.maxLength = 240; parameter.value = row.parameter;
+    parameter.dataset.reportField = 'parameter'; parameter.setAttribute('aria-label', `Report parameter ${index + 1}`);
+    itemCell.append(item); valueCell.append(parameter); tr.append(number, itemCell, valueCell); body.append(tr);
+  });
+}
+
+function openReport() {
+  renderReportRows(reportRowsFromConfig());
+  $('report-dialog').showModal();
+}
+
+function collectReportRows() {
+  return [...$('report-rows').rows].map(row => ({
+    item: row.querySelector('[data-report-field="item"]').value.trim(),
+    parameter: row.querySelector('[data-report-field="parameter"]').value.trim(),
+  })).filter(row => row.item || row.parameter);
+}
+
+function updateCommandPreview() {
+  const form = $('command-form');
+  const control = form.elements.namedItem('control_channel').value;
+  const aim = form.elements.namedItem('aim_channel').value;
+  $('command-speed-unit').textContent = `(${controlUnits[control]})`;
+  $('command-aim-unit').textContent = aim === 'load' ? '(N per cable)' : `(${aimUnits[aim]})`;
+  const target = Number(form.elements.namedItem('target_n').value);
+  $('command-total').textContent = aim === 'load' && Number.isFinite(target) ? `Load increase from LOT start: ${target * config.cable_quantity} N total (${target} N per cable)` : '';
+}
+
+function openCommand(row) {
+  editingStageRow = row;
+  const stage = row ? row.stageValue : normalizeStage({type:'target_load', speed_n_s:10, target_n:100, hold_s:30});
+  const form = $('command-form');
+  for (const field of form.elements) {
+    if (!field.name || !(field.name in stage)) continue;
+    if (field.name === 'detect_break') field.value = stage.detect_break === null ? 'unknown' : stage.detect_break ? 'on' : 'off';
+    else if (field.type === 'checkbox') field.checked = stage[field.name];
+    else field.value = stage[field.name];
+  }
+  updateCommandPreview();
+  $('command-dialog').showModal();
+}
+
+function collectStages() { return [...$('stages-body').rows].map(row => row.stageValue); }
+
+document.addEventListener('DOMContentLoaded', () => {
+  applyIcons(); applyIcons($('notice'));
+  renderCharts(state || {history: [], config: {}});
+  document.documentElement.dataset.theme = localStorage.getItem('cts-theme') || 'light';
+  updateThemeIcon(); updateClock(); setInterval(updateClock, 1000);
+  $('theme-btn').addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('cts-theme', next);
+    updateThemeIcon();
+    if (state) renderCharts(state);
+  });
+  $('fullscreen-btn').addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen();
+  });
+  $('lot-filter').addEventListener('input', () => renderLotRows(config || {}, state && state.values));
+  $('donut-btn').addEventListener('click', () => $('donut-dialog').showModal());
+  $('connect-btn').addEventListener('click', () => {
+    const intent = readConnectionIntent(); intent.plc = true; saveConnectionIntent(intent);
+    post('/api/connect');
+  });
+  $('disconnect-btn').addEventListener('click', () => {
+    saveConnectionIntent({}); post('/api/disconnect');
+  });
+  $('online-btn').addEventListener('click', () => {
+    const intent = readConnectionIntent(); intent.measurements = true; saveConnectionIntent(intent);
+    post('/api/controller/online');
+  });
+  $('offline-btn').addEventListener('click', () => {
+    const intent = readConnectionIntent(); delete intent.measurements; saveConnectionIntent(intent);
+    post('/api/controller/offline');
+  });
+  $('halt-btn').addEventListener('click', () => {
+    if (activeCalibrationRun) { finishCalibrationRun('Stopped manually'); return; }
+    if (calibrationLotFlow) stopCalibrationLotFlow('LOT calibration stopped manually');
+    post('/api/command', {name:'halt'});
+  });
+  $('servo-on-btn').addEventListener('click', () => {
+    post('/api/command', {name:'servo_on'});
+  });
+  $('servo-off-btn').addEventListener('click', () => {
+    post('/api/command', {name:'servo_off'});
+  });
+  $('test-toggle-btn').addEventListener('click', () => {
+    if (!state || !state.connected) return;
+    post('/api/command', {name: state.servo === true ? 'test_off' : 'test_on'});
+  });
+  $('jog-forward-btn').addEventListener('click', () => jog('jog_up'));
+  $('jog-backward-btn').addEventListener('click', () => jog('jog_down'));
+  $('jog-stop-btn').addEventListener('click', () => {
+    post('/api/command', {name:'halt', channel:jogChannel});
+  });
+  $('donut-forward-btn').addEventListener('click', () => donutJog('jog_up'));
+  $('donut-backward-btn').addEventListener('click', () => donutJog('jog_down'));
+  $('donut-stop-btn').addEventListener('click', () => post('/api/command', {name:'halt', channel:jogChannel}));
+  $('donut-servo-on-btn').addEventListener('click', () => post('/api/command', {name:'servo_on'}));
+  $('donut-servo-off-btn').addEventListener('click', () => post('/api/command', {name:'servo_off'}));
+  $('jog-ok-btn').addEventListener('click', applySpeed);
+  $('jog-speed').addEventListener('input', () => {
+    speedDirty = true;
+    $('jog-speed').classList.add('pending-write');
+    $('speed-status').textContent = 'Edited — press OK to write 40001–40002';
+  });
+  $('disp-zero-btn').addEventListener('click', () => zeroMetric('m-disp', 'DISP'));
+  $('bext-zero-btn').addEventListener('click', () => zeroMetric('m-bext', 'BEXT'));
+  $('load-zero-btn').addEventListener('click', () => zeroMetric('m-load', (config && config.load_channel) || 'LOAD1'));
+  $('strain-zero-btn').addEventListener('click', () => zeroMetric('m-strain', (config && config.strain_channel) || 'DISP'));
+  $('calibration-btn').addEventListener('click', () => $('calibration-dialog').showModal());
+  loadCalibrationRows();
+  $('calibration-rows').addEventListener('input', event => {
+    const input = event.target.closest('[data-cal-field]'); if (!input) return;
+    const row = calibrationRows.find(item => item.id === Number(input.dataset.calRow)); if (!row) return;
+    row[input.dataset.calField] = input.value; saveCalibrationRows();
+  });
+  $('calibration-rows').addEventListener('change', event => {
+    const input = event.target.closest('[data-cal-field]'); if (!input) return;
+    const row = calibrationRows.find(item => item.id === Number(input.dataset.calRow)); if (!row) return;
+    row[input.dataset.calField] = input.value; saveCalibrationRows();
+  });
+  $('calibration-rows').addEventListener('click', event => {
+    const action = event.target.closest('[data-cal-action]');
+    if (!action || activeCalibrationRun) return;
+    const row = calibrationRows.find(item => item.id === Number(action.dataset.calRow));
+    if (!row) return;
+    if (action.dataset.calAction === 'edit') {
+      row.editBackup = {target:row.target, speed:row.speed, direction:row.direction, hold:row.hold};
+      row.editing = true;
+      renderCalibrationRows();
+    } else if (action.dataset.calAction === 'cancel') {
+      Object.assign(row, row.editBackup || {});
+      row.editBackup = null; row.editing = false;
+      saveCalibrationRows();
+      renderCalibrationRows();
+    } else if (action.dataset.calAction === 'save') {
+      const target = Number(row.target), speed = Number(row.speed), hold = Number(row.hold);
+      if (!Number.isFinite(target) || !Number.isFinite(speed) || speed <= 0 || !Number.isFinite(hold) || hold < 0) {
+        notice('Enter a valid target load, positive speed, and non-negative holding time before saving', true);
+        return;
+      }
+      row.target = String(target); row.speed = String(speed);
+      row.editBackup = null; row.editing = false;
+      saveCalibrationRows(); renderCalibrationRows();
+    } else if (action.dataset.calAction === 'delete') {
+      calibrationRows = calibrationRows.filter(item => item.id !== row.id);
+      if (!calibrationRows.length) calibrationRows.push(newCalibrationRow());
+      saveCalibrationRows(); renderCalibrationRows();
+    }
+  });
+  $('calibration-lot-start-btn').addEventListener('click', startCalibrationLotFlow);
+  $('calibration-lot-stop-btn').addEventListener('click', stopCalibrationFromToolbar);
+  $('calibration-add-row-btn').addEventListener('click', () => {
+    if (calibrationRows.length >= 50) return;
+    calibrationRows.push(newCalibrationRow()); saveCalibrationRows(); renderCalibrationRows();
+  });
+  $('calibration-save-btn').addEventListener('click', () => {
+    const invalidIndex = calibrationRows.findIndex(row =>
+      String(row.target).trim() === '' || !Number.isFinite(Number(row.target)) || !Number.isFinite(Number(row.speed)) || Number(row.speed) <= 0 ||
+      !Number.isFinite(Number(row.hold)) || Number(row.hold) < 0
+    );
+    if (invalidIndex >= 0) {
+      notice(`Program ${invalidIndex + 1} needs a target, positive speed, and valid holding time`, true);
+      return;
+    }
+    saveCalibrationRows();
+    notice('Control Setup saved');
+  });
+  $('calibration-dialog').addEventListener('cancel', event => { if (activeCalibrationRun) event.preventDefault(); });
+  $('calibration-disp-zero-btn').addEventListener('click', () => zeroMetric('m-disp', 'DISP'));
+  $('calibration-bext-zero-btn').addEventListener('click', () => zeroMetric('m-bext', 'BEXT'));
+  $('calibration-load-zero-btn').addEventListener('click', () => zeroMetric('m-load', (config && config.load_channel) || 'LOAD1'));
+  $('calibration-strain-zero-btn').addEventListener('click', () => zeroMetric('m-strain', (config && config.strain_channel) || 'DISP'));
+  $('tare-btn').addEventListener('click', () => post('/api/command', {name:'tare', channel:$('tare-channel').value}));
+  $('specimen-btn').addEventListener('click', openSpecimen);
+  $('edit-specimen-inline').addEventListener('click', openSpecimen);
+  $('system-btn').addEventListener('click', () => { updateSystemDetails(); initCurveColorSetup(); $('system-dialog').showModal(); });
+  $('testing-folder-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    await post('/api/testing-folder', {path:$('testing-folder-path').value.trim()});
+  });
+  $('chart-btn').addEventListener('click', openChart);
+  $('overlay-clear-btn').addEventListener('click', clearOverlayGraphs);
+  $('report-btn').addEventListener('click', openReport);
+  $('main-download-excel-btn').addEventListener('click', downloadExcelReport);
+  $('report-download')?.addEventListener('click', downloadExcelReport);
+  $('report-derive-btn')?.addEventListener('click', () => {
+    const rows = collectReportRows();
+    const known = new Map([
+      ['Company', 'BELDEN'],
+      ['MaterialType', '2mm SX SM G657A1 LSZH Cable ylw'],
+      ['Operator', 'AB'],
+      ['RelativeHumidity', '20'],
+      ['Standard', 'GB/T 228-2002'],
+    ]);
+    rows.forEach(row => { if (!row.parameter && known.has(row.item)) row.parameter = known.get(row.item); });
+    renderReportRows(rows);
+  });
+  $('report-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const result = await post('/api/config', {...config, report_template: collectReportRows()});
+    if (result.ok) $('report-dialog').close();
+  });
+  $('chart-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const nextChartConfig = {...chartConfig};
+    for (const el of form.elements) {
+      if (!el.name || !(el.name in chartConfig)) continue;
+      nextChartConfig[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+    }
+    for (const axis of ['x', 'y']) {
+      const min = nextChartConfig[`${axis}Min`];
+      const max = nextChartConfig[`${axis}Max`];
+      const step = nextChartConfig[`${axis}Step`];
+      if ([min, max, step].some(value => value !== '' && !Number.isFinite(Number(value)))) {
+        notice(`${axis.toUpperCase()} axis: enter valid numeric bounds and scale.`, true);
+        return;
+      }
+      if (min !== '' && max !== '' && Number(max) <= Number(min)) {
+        notice(`${axis.toUpperCase()} axis: Maximum must be greater than Minimum.`, true);
+        return;
+      }
+      if (step !== '' && Number(step) <= 0) {
+        notice(`${axis.toUpperCase()} axis: Scale step must be positive, or blank for Auto.`, true);
+        return;
+      }
+    }
+    chartConfig = nextChartConfig;
+    renderCharts(state || {history: [], config: {}});
+    $('chart-dialog').close();
+    try { localStorage.setItem('cts-chart-config', JSON.stringify(chartConfig)); } catch (_) { /* storage optional */ }
+    notice('Chart setup applied');
+    refresh();
+  });
+  $('specimen-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const next = {...config};
+    for (const field of form.elements) {
+      if (!field.name) continue;
+      next[field.name] = field.type === 'checkbox' ? field.checked : field.type === 'number' ? Number(field.value) : field.value;
+    }
+    const result = await post('/api/config', next);
+    if (result.ok) $('specimen-dialog').close();
+  });
+  $('lot-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const value = event.currentTarget.elements.namedItem('specimen_lot_id').value.trim();
+    if (!value) { notice('Enter a LOT ID', true); return; }
+    const result = await post('/api/config', {...config, specimen_lot_id:value});
+    if (result.ok) $('lot-dialog').close();
+  });
+  $('od-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const value = Number(event.currentTarget.elements.namedItem('out_diameter_mm').value);
+    if (!Number.isFinite(value) || value < 0) { notice('Enter a valid out diameter', true); return; }
+    const result = await post('/api/config', {...config, out_diameter_mm:value});
+    if (result.ok) $('od-dialog').close();
+  });
+  refresh(); setInterval(refresh, 400); setInterval(() => { if (activeCalibrationRun) refresh(); }, 200);
+  setInterval(tickCalibration, 100);
+  window.addEventListener('resize', () => { if (state) renderCharts(state); });
+});
+
+
+

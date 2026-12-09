@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="cts-token" content="__CTS_TOKEN__">
+  <title>TensioPilot</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js?v=dialog-close-fix" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="identity"><div class="mark">HL</div><div><strong>TensioPilot</strong><span>Optical cable tension &amp; compression</span></div></div>
+      <div class="topbar-tools"><span id="live-clock" class="live-clock" data-icon="clock"><span>--:--:--</span></span><button id="theme-btn" class="icon-btn" data-icon="moon" data-icon-only title="Toggle dark mode"></button></div>
+      <div class="connection"><span id="status-dot" class="dot"></span><span id="status-text">Disconnected</span><small id="version-text">PLC · not connected</small><small id="measurement-status">Measurements · disconnected</small></div>
+    </header>
+
+    <nav class="toolbar" aria-label="Main controls">
+      <button id="connect-btn" class="tool primary" data-icon="link"><span>Connect</span></button>
+      <button id="disconnect-btn" class="tool" data-icon="unlink"><span>Disconnect</span></button>
+      <div class="divider"></div>
+      <button id="specimen-btn" class="tool" data-icon="clipboard"><span>Specimen</span></button>
+      <button id="calibration-btn" class="tool" data-icon="scale"><span>Control Setup</span></button>
+      <button id="calibration-lot-start-btn" class="tool primary" type="button"><span>Run LOT Calibration</span></button>
+      <button id="calibration-lot-stop-btn" class="tool" type="button" hidden disabled><span>Stop LOT Calibration</span></button>
+      <button id="system-btn" class="tool" data-icon="settings"><span>System</span></button>
+      <div class="divider"></div>
+      <button id="chart-btn" class="tool" data-icon="chart"><span>Chart</span></button>
+      <button id="report-btn" class="tool" type="button" data-icon="report"><span>Report</span></button>
+      <a id="main-download-excel-btn" class="tool link-tool" href="/api/report.xlsx" download="tensiopilot_report.xlsx" data-icon="download"><span>Download Excel</span></a>
+      <a class="tool link-tool" href="/manual.html" data-icon="book"><span>DEBUG</span></a>
+      <button id="donut-btn" class="tool" data-icon="clipboard"><span>Donut</span></button>
+      <button id="fullscreen-btn" class="tool" data-icon="expand"><span>Fullscreen</span></button>
+      <span class="toolbar-note">Local controller page · Modbus TCP</span>
+    </nav>
+
+    <div id="notice" class="notice" role="status" hidden data-icon="bell"><span id="notice-text"></span></div>
+
+    <div class="content-grid">
+      <main>
+        <section class="metrics" aria-label="Live measurements">
+          <article class="metric"><span>Displacement</span><button id="disp-zero-btn" class="zero-btn" type="button" title="Zero displacement">0</button><strong id="m-disp">—</strong><em>mm</em><small id="peak-disp" class="peak">Peak —</small></article>
+          <article class="metric"><span>Long extension</span><button id="bext-zero-btn" class="zero-btn" type="button" title="Zero long extension">0</button><strong id="m-bext">—</strong><em>mm</em><small id="peak-bext" class="peak">Peak —</small></article>
+          <article class="metric"><span>Load</span><button id="load-zero-btn" class="zero-btn" type="button" title="Zero load">0</button><strong id="m-load">—</strong><em id="load-unit">N</em><small id="peak-load" class="peak">Peak —</small></article>
+          <article class="metric"><span>Single cable load</span><strong id="m-single">—</strong><em id="single-unit">N</em><small class="peak">Per cable</small></article>
+          <article class="metric"><span>Strain</span><button id="strain-zero-btn" class="zero-btn" type="button" title="Zero strain">0</button><strong id="m-strain">—</strong><em>%</em><small id="peak-strain" class="peak">Peak —</small></article>
+          <article class="metric"><span>Test time</span><strong id="m-time">—</strong><em>sec</em><small class="peak">Live</small></article>
+        </section>
+
+        <section class="charts">
+          <article class="panel chart-panel"><div class="panel-head"><div><small>LIVE CURVE</small><h2 id="overlay-chart-title">Overlay Curve</h2></div><div class="chart-head-meta"><span id="overlay-axis-info">Strain → Load</span><button id="overlay-clear-btn" class="chart-clear-btn" type="button" data-icon="trash" data-icon-only aria-label="Clear overlay graphs" title="Clear overlay graphs" disabled></button></div></div><div id="overlay-legend" class="chart-legend" aria-label="Overlay curve legend"></div><div class="chart-scroll"><canvas id="overlay-chart" aria-label="Load versus strain chart"></canvas></div></article>
+          <article class="panel chart-panel"><div class="panel-head"><div><small>LIVE CURVE</small><h2 id="single-chart-title">Test Curve</h2></div><span id="single-axis-info">Time → Single cable load</span></div><div class="chart-scroll"><canvas id="single-chart" aria-label="Single cable load versus time chart"></canvas></div></article>
+        </section>
+
+        <section class="lower-grid">
+          <article class="panel specimen-panel"><div class="panel-head"><div><small>ACTIVE SETUP</small><h2>Specimen</h2></div><button id="edit-specimen-inline" class="text-button" data-icon="edit" hidden>Edit setup</button></div><dl id="specimen-summary"></dl></article>
+          <article class="panel lot-rows-panel"><div class="panel-head"><div><small>SPECIMEN LIST</small><h2>LOT rows</h2></div><div class="lot-head"><input id="lot-filter" class="lot-filter" type="search" placeholder="Filter rows…" aria-label="Filter LOT rows"><span id="lot-rows-count">—</span></div></div><div class="lot-rows-wrap"><table class="lot-rows"><thead><tr><th>No.</th><th>OD (mm)</th><th>Maximum Force(N)</th><th>Maximum strain(%)</th><th>Long Extension</th></tr></thead><tbody id="lot-rows-body"></tbody></table></div></article>
+        </section>
+      </main>
+
+      <aside class="control-rail" aria-label="Controller commands">
+        <div class="rail-heading"><small>MANUAL CONTROL</small><h2>Machine</h2><p>Controller commands are sent only when you press a button.</p></div>
+        <button id="halt-btn" title="Modbus 40003: clear bits 9 and 10" class="action stop" data-icon="stop" hidden><span>STOP / Hold</span></button>
+        <div class="link-actions"><button id="online-btn" class="action" data-icon="link"><span>Online</span></button><button id="offline-btn" class="action" data-icon="unlink" disabled><span>Offline</span></button></div><span id="controller-link-indicator" class="status-pill">Controller: Offline</span><span id="modbus-data" class="status-pill">Velocity: —</span>
+        <div class="rail-divider"></div>
+        <div class="servo-state"><span>Servo power</span><strong id="servo-status">Unknown</strong></div>
+        <div class="power-actions">
+          <button id="servo-on-btn" title="Power up servo through COM1" class="action power-up" data-icon="power"><span>Power UP</span><small>Servo ON</small></button>
+          <button id="servo-off-btn" title="Power down servo through COM1" class="action power-down" data-icon="power-off"><span>Power DOWN</span><small>Servo OFF</small></button>
+        </div>
+        <button id="test-toggle-btn" title="Toggle servo enable through Modbus 40003 bit 8" class="action" data-icon="power"><span>Test ON</span><small>Servo enable</small></button>
+        <div class="motion-actions">
+          <button id="jog-forward-btn" title="Modbus 40003: set bit 9, clear bit 10" class="action" data-icon="arrow-up"><span>Forward</span></button>
+          <button id="jog-backward-btn" title="Modbus 40003: set bit 10, clear bit 9" class="action" data-icon="arrow-down"><span>Backward</span></button>
+          <button id="jog-stop-btn" title="Modbus 40003: clear bits 9 and 10" class="action stop" data-icon="stop"><span>Stop</span></button>
+        </div>
+        <div class="rail-divider"></div>
+        <label class="small-label" for="tare-channel">Tare channel</label>
+        <select id="tare-channel"><option>DISP</option><option>BEXT</option><option>LOAD1</option><option>EXT1</option><option>LOAD2</option><option>EXT2</option><option>EXT3</option><option>LOAD3</option></select>
+        <button id="tare-btn" class="action" data-icon="scale"><span>Set tare</span></button>
+        <div class="speed-box">
+          <span class="small-label">Speed Setup</span>
+          <label class="small-label" for="jog-channel">Control channel</label>
+          <select id="jog-channel"><option>DISP</option><option>LOAD1</option><option>LOAD2</option><option>LOAD3</option></select>
+          <label class="small-label" for="jog-speed">Speed (mm/sec) · 40001–40002 REAL</label>
+          <div class="speed-row">
+            <input id="jog-speed" class="rail-input" type="number" min="0.001" step="any" value="10">
+            <button id="jog-ok-btn" title="Write speed REAL to Modbus 40001–40002 and confirm readback" type="button" data-icon="check"><span>OK</span></button>
+          </div>
+          <small id="speed-status">Applied: DISP · 10 units/s</small>
+        </div>
+        <div class="rail-divider"></div>
+      </aside>
+    </div>
+
+    <footer><span>TensioPilot · <span id="footer-status">Disconnected</span></span><span>Connect only while the machine is idle; OpenLink holds displacement.</span></footer>
+  </div>
+
+  <dialog id="specimen-dialog">
+    <form id="specimen-form" method="dialog"><div class="dialog-head"><div><small>TEST CONFIGURATION</small><h2>Specimen settings</h2></div><button type="button" class="close-dialog" data-icon="close" data-icon-only title="Close"></button></div>
+      <p class="dialog-note">Set the specimen and measurement channels used for this test.</p>
+      <div class="form-grid">
+        <label>Specimen LOT ID<input name="specimen_lot_id" maxlength="32" required></label>
+        <label>Specimen shape<select name="specimen_shape"><option>bar(Cylindrical)</option><option>Tube</option><option>plate(Rectangular)</option><option>others(Area)</option></select></label>
+        <label>Quantity of LOT<input name="lot_quantity" type="number" min="1" max="1000" required></label>
+        <label>Out OD Diameter (mm)<input name="out_diameter_mm" type="number" min="0" step="any"></label>
+        <label>Load channel<select name="load_channel"><option value="LOAD1">LOAD1 — Stretching</option><option value="LOAD2">LOAD2 — Compression</option></select></label>
+        <label>Strain channel<select name="strain_channel"><option>DISP</option><option>BEXT</option><option>EXT1</option><option>EXT2</option><option>EXT3</option></select></label>
+        <label>Cable quantity<input name="cable_quantity" type="number" min="1" max="1000" required></label>
+        <label>Gauge length (mm)<input name="gauge_length_mm" type="number" min="0.001" step="any" required></label>
+        <label>Break detection (%)<input name="break_detection_percent" type="number" min="0" max="100" step="any"></label>
+      </div>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog" data-icon="close"><span>Cancel</span></button><button class="primary" type="submit" data-icon="check"><span>Save setup</span></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="lot-dialog">
+    <form id="lot-form" method="dialog">
+      <div class="dialog-head"><div><small>SPECIMEN</small><h2>Edit LOT ID</h2></div><button type="button" class="close-dialog" data-icon="close" data-icon-only title="Close"></button></div>
+      <div class="form-grid">
+        <label>Specimen LOT ID<input name="specimen_lot_id" maxlength="32" required></label>
+      </div>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog" data-icon="close"><span>Cancel</span></button><button class="primary" type="submit" data-icon="check"><span>Save</span></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="od-dialog">
+    <form id="od-form" method="dialog">
+      <div class="dialog-head"><div><small>SPECIMEN</small><h2>Edit Out Diameter (mm)</h2></div><button type="button" class="close-dialog" data-icon="close" data-icon-only title="Close"></button></div>
+      <div class="form-grid">
+        <label>Out Diameter (mm)<input name="out_diameter_mm" type="number" min="0" step="any" required></label>
+      </div>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog" data-icon="close"><span>Cancel</span></button><button class="primary" type="submit" data-icon="check"><span>Save</span></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="donut-dialog">
+    <div class="dialog-head"><div><small>MANUAL CONTROL</small><h2>Donut</h2></div><button type="button" class="close-dialog" data-icon="close" data-icon-only title="Close"></button></div>
+    <p class="dialog-note">Power and separate PLC servo-enable controls.</p>
+    <div class="power-actions">
+      <button id="donut-servo-on-btn" title="Power up servo through Modbus" class="action power-up" data-icon="power"><span>Servo ON</span></button>
+      <button id="donut-servo-off-btn" title="Power down servo through Modbus" class="action power-down" data-icon="power-off"><span>Servo OFF</span></button>
+    </div>
+    <label class="small-label" for="donut-jog-speed">Jog speed (units/sec)</label>
+    <div class="speed-row"><input id="donut-jog-speed" class="rail-input" type="number" min="0.001" step="any" value="10"></div>
+    <div class="motion-actions">
+      <button id="donut-forward-btn" title="Modbus 40003: set bit 9, clear bit 10" class="action" data-icon="arrow-up"><span>Forward</span></button>
+      <button id="donut-backward-btn" title="Modbus 40003: set bit 10, clear bit 9" class="action" data-icon="arrow-down"><span>Backward</span></button>
+      <button id="donut-stop-btn" title="Modbus 40003: clear bits 9 and 10" class="action stop" data-icon="stop"><span>Stop</span></button>
+    </div>
+  </dialog>
+  <dialog id="calibration-dialog">
+    <div class="dialog-head"><div><small>LOAD CONTROL SETUP</small><h2>Control Setup</h2></div><button type="button" class="close-dialog" data-icon="close" data-icon-only title="Close"></button></div>
+    <p class="dialog-note">Set up one calibration program per row. Enter its target load, speed, direction, and holding time. Use <strong>Run LOT Calibration</strong> in the main toolbar to run the rows in order. Load uses the main page unit; speed is mm/s.</p>
+    <div class="calibration-section-head"><div><h3>Calibration programs</h3><p>Each row is one program in the LOT run.</p></div><span>PROGRAM TABLE</span></div>
+    <div class="calibration-table-wrap">
+      <table class="calibration-table"><thead><tr><th>Program</th><th id="calibration-target-heading">Target load</th><th>Elapsed (s)</th><th id="calibration-load-heading">Reached load</th><th>Speed (mm/s)</th><th>Direction</th><th>Hold (s)</th><th>Actions</th><th>Result</th></tr></thead><tbody id="calibration-rows"></tbody></table>
+    </div>
+    <div class="calibration-actions"><button id="calibration-add-row-btn" class="secondary" type="button" data-icon="plus"><span>Add row</span></button><button id="calibration-save-btn" class="primary" type="button" data-icon="check"><span>Save</span></button></div>
+    <p id="calibration-status" class="dialog-note" role="status">Connect the PLC and measurement controller to begin.</p>
+    <section class="calibration-results"><h3>Calibration run results</h3><div class="calibration-table-wrap"><table class="calibration-table calibration-results-table"><thead><tr><th>Program</th><th>LOT item</th><th>Target</th><th>Elapsed (s)</th><th>Reached load</th><th>Result</th><th>Action</th></tr></thead><tbody id="calibration-results"></tbody></table></div></section>
+    <details class="calibration-zero"><summary>Zero measurement channels</summary><div class="dialog-actions">
+      <button id="calibration-disp-zero-btn" class="secondary" type="button">Zero displacement</button>
+      <button id="calibration-bext-zero-btn" class="secondary" type="button">Zero long extension</button>
+      <button id="calibration-load-zero-btn" class="secondary" type="button">Zero load</button>
+      <button id="calibration-strain-zero-btn" class="secondary" type="button">Zero strain</button>
+    </div></details>
+  </dialog>
+  <dialog id="system-dialog">
+    <div class="dialog-head"><div><small>CONTROLLER</small><h2>System</h2></div><button type="button" class="close-dialog" data-icon="close" data-icon-only title="Close"></button></div>
+    <form id="testing-folder-form" class="testing-folder-setup">
+      <label for="testing-folder-path">Testing Data Folder</label>
+      <div class="testing-folder-row"><input id="testing-folder-path" type="text" aria-label="Testing data folder path" placeholder="C:\Users\Administrator\Documents" required><button class="primary" type="submit">Save</button></div>
+      <small>New test CSV files are saved in this folder.</small>
+    </form>
+    <dl class="system-details"><dt>PLC control</dt><dd id="system-connection">Disconnected</dd><dt>PLC connection</dt><dd id="system-controller">—</dd><dt>Controller data</dt><dd id="system-measurements">Disconnected</dd><dt>Controller version</dt><dd id="system-measurement-controller">—</dd><dt>Last reading</dt><dd id="system-reading">—</dd></dl>
+    <section class="system-channels"><h3>Live measurement channels</h3><div id="system-channel-values" class="system-channel-grid"></div></section>
+    <section class="curve-color-setup"><h3>Curve Color Setup</h3><p>The Y-axis parameter in Chart Setup is always shown. Select other parameters to add them to the Overlay Curve. All curves share its Y-axis scale.</p><div id="curve-color-rows"></div></section>
+    <div class="dialog-actions"><button type="button" class="secondary close-dialog">Close</button></div>
+  </dialog>
+
+  <dialog id="chart-dialog">
+    <div class="dialog-head"><div><small>CHART CONFIGURATION</small><h2>Chart Setup</h2></div><button type="button" class="close-dialog" data-icon="close" data-icon-only title="Close"></button></div>
+    <form id="chart-form" method="dialog">
+      <p class="dialog-note">Names and axis settings apply to both live curves. Leave Minimum or Maximum blank for automatic bounds. Set a Scale step to control tick spacing; leave it blank for automatic spacing.</p>
+      <div class="form-grid">
+        <strong class="id-heading">Chart ID</strong>
+        <label>Single chart id<input name="singleChartId" type="text" placeholder="Test Curve"></label>
+        <label>Overlay chart id<input name="overlayChartId" type="text" placeholder="Overlay Curve"></label>
+        <div class="axis-group">
+          <strong>Y-axis</strong>
+          <label>Channel<select name="yAxisChannel"><option value="displacement">Displacement</option><option value="load">Load</option><option value="strain">Strain</option><option value="time">Time</option></select></label>
+          <label>Minimum<input name="yMin" type="number" step="any" placeholder="Auto"></label>
+          <label>Maximum<input name="yMax" type="number" step="any" placeholder="Auto"></label>
+          <label>Scale step<input name="yStep" type="number" min="0" step="any" placeholder="Auto"></label>
+        </div>
+        <div class="axis-group">
+          <strong>X-axis</strong>
+          <label>Channel<select name="xAxisChannel"><option value="displacement">Displacement</option><option value="load">Load</option><option value="strain">Strain</option><option value="time">Time</option></select></label>
+          <label>Minimum<input name="xMin" type="number" step="any" placeholder="Auto"></label>
+          <label>Maximum<input name="xMax" type="number" step="any" placeholder="Auto"></label>
+          <label>Scale step<input name="xStep" type="number" min="0" step="any" placeholder="Auto"></label>
+        </div>
+        <div class="other-options">
+          <strong>Other Options</strong>
+        </div>
+      </div>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog" data-icon="close"><span>Cancel</span></button><button class="primary" type="submit" data-icon="check"><span>OK</span></button></div>
+    </form>
+  </dialog>
+
+  <dialog id="report-dialog">
+    <form id="report-form" method="dialog">
+      <div class="dialog-head"><div><small>REPORT TEMPLATE</small><h2>Report</h2></div><button type="button" class="close-dialog" data-icon="close" data-icon-only title="Close"></button></div>
+      <p class="dialog-note">Edit the report items and values before saving. Model and Standard are independent fields, so changing one does not replace the other.</p>
+      <div class="report-table-wrap">
+        <table class="report-table">
+          <thead><tr><th>No.</th><th>Template items</th><th>Parameters</th></tr></thead>
+          <tbody id="report-rows"></tbody>
+        </table>
+      </div>
+  </dialog>
+</body>
+</html>
+
+
