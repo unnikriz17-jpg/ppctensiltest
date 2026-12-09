@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#071722">
+  <title>Sign in · TensioPilot</title>
+  <script>
+    if (window.location.protocol === 'file:') {
+      window.location.replace('http://127.0.0.1:8770/');
+    }
+  </script>
+  <link rel="stylesheet" href="auth.css">
+  <script src="login.js" defer></script>
+</head>
+<body class="auth-body">
+  <div class="auth-backdrop" aria-hidden="true">
+    <div class="backdrop-grid"></div>
+    <div class="glow glow-one"></div>
+    <div class="glow glow-two"></div>
+    <div class="backdrop-line line-one"></div>
+    <div class="backdrop-line line-two"></div>
+    <div class="backdrop-line line-three"></div>
+  </div>
+
+  <div class="auth-layout">
+    <div class="intro-screen" aria-hidden="true">
+      <div class="intro-content">
+        <div class="brand-emblem brand-emblem-large">
+          <svg viewBox="0 0 100 100" role="presentation">
+            <defs>
+              <linearGradient id="emblemFill" x1="12" y1="8" x2="90" y2="94" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#8cf4e8"/>
+                <stop offset=".48" stop-color="#35d1c8"/>
+                <stop offset="1" stop-color="#77a7ff"/>
+              </linearGradient>
+              <linearGradient id="cableLine" x1="23" y1="70" x2="77" y2="30" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#ffffff"/>
+                <stop offset="1" stop-color="#9cfff1"/>
+              </linearGradient>
+            </defs>
+            <path class="emblem-ring" d="M50 5.5 89 28v44L50 94.5 11 72V28z" fill="url(#emblemFill)"/>
+            <path d="M23 64.5h15.5a7 7 0 0 0 6.3-4l10.4-21a7 7 0 0 1 6.3-4H77" fill="none" stroke="url(#cableLine)" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M24 73h52" fill="none" stroke="#d7fffa" stroke-opacity=".75" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="23" cy="64.5" r="5" fill="#fff"/>
+            <circle cx="77" cy="35.5" r="5" fill="#fff"/>
+            <circle cx="55.2" cy="39.5" r="3" fill="#a5fff3"/>
+          </svg>
+        </div>
+        <div class="intro-wordmark">
+          <span class="intro-overline">PRECISION TEST SYSTEM</span>
+          <h1>Tensio<span>Pilot</span></h1>
+          <p>Strength, measured with clarity.</p>
+        </div>
+        <div class="intro-meter"><span></span></div>
+      </div>
+    </div>
+
+    <main class="login-stage">
+      <div class="login-card">
+        <div class="card-brand-row">
+          <div class="brand-emblem brand-emblem-small" aria-hidden="true">
+            <svg viewBox="0 0 100 100">
+              <path d="M50 5.5 89 28v44L50 94.5 11 72V28z" fill="url(#smallFill)"/>
+              <defs><linearGradient id="smallFill" x1="12" y1="8" x2="90" y2="94" gradientUnits="userSpaceOnUse"><stop stop-color="#8cf4e8"/><stop offset=".48" stop-color="#35d1c8"/><stop offset="1" stop-color="#77a7ff"/></linearGradient></defs>
+              <path d="M23 64.5h15.5a7 7 0 0 0 6.3-4l10.4-21a7 7 0 0 1 6.3-4H77" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/>
+              <path d="M24 73h52" fill="none" stroke="#d7fffa" stroke-opacity=".75" stroke-width="2" stroke-linecap="round"/>
+              <circle cx="23" cy="64.5" r="5" fill="#fff"/><circle cx="77" cy="35.5" r="5" fill="#fff"/>
+            </svg>
+          </div>
+          <div class="card-brand-name"><strong>TensioPilot</strong><span>TEST CONTROL PLATFORM</span></div>
+          <span class="secure-tag"><i></i> LOCAL</span>
+        </div>
+
+        <div class="welcome-copy">
+          <span class="eyebrow">ADMINISTRATOR ACCESS</span>
+          <h2>Welcome back</h2>
+          <p>Sign in to open your testing dashboard.</p>
+        </div>
+
+        <form id="login-form" autocomplete="on" novalidate>
+          <label class="field-label" for="username">Admin name</label>
+          <div class="input-wrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.3"/><path d="M5.5 19a6.5 6.5 0 0 1 13 0"/></svg>
+            <input id="username" name="username" type="text" autocomplete="username" placeholder="Enter admin name" required maxlength="64" autofocus>
+          </div>
+
+          <div class="password-label-row"><label class="field-label" for="password">Password</label><span class="password-hint">Case-sensitive</span></div>
+          <div class="input-wrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2"/></svg>
+            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter password" required maxlength="128">
+            <button id="toggle-password" class="visibility-btn" type="button" aria-label="Show password" title="Show password">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>
+            </button>
+          </div>
+
+          <p id="login-error" class="login-error" role="alert" hidden></p>
+          <button id="login-submit" class="login-submit" type="submit">
+            <span>Enter dashboard</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+          </button>
+        </form>
+
+        <div class="card-foot"><span class="pulse-dot"></span><span>Dashboard access is protected</span><span class="card-foot-mark">TP <b>·</b> 01</span></div>
+      </div>
+      <footer class="auth-footer"><span>© TensioPilot</span><span>OPTICAL CABLE TENSION &amp; COMPRESSION</span></footer>
+    </main>
+  </div>
+</body>
+</html>

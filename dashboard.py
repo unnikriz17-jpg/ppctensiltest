@@ -1,9 +1,13 @@
 """Local TensioPilot dashboard: Modbus controls and serial bridge measurements."""
 
 from collections import deque
+import base64
 import csv
 from datetime import datetime
+import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
 from io import BytesIO, StringIO
 import json
 import math
@@ -13,6 +17,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 from urllib.parse import urlsplit
 import webbrowser
 
@@ -29,6 +34,28 @@ DATA = ROOT / "data"
 RUNTIME_CONFIG = Path(os.environ.get("LOCALAPPDATA", str(DATA))) / "TensioPilot" / "config.json"
 PORT = int(os.environ.get("TENSIOPILOT_PORT", "8770"))
 TOKEN = secrets.token_hex(24)
+AUTH_ITERATIONS = 310_000
+AUTH_CONFIG_PATH = DATA / "admin_auth.json"
+AUTH_CONFIG_ERROR = ""
+ADMIN_USERNAME = ""
+ADMIN_PASSWORD_SALT = b""
+ADMIN_PASSWORD_HASH = b""
+try:
+    auth_config = json.loads(AUTH_CONFIG_PATH.read_text(encoding="utf-8"))
+    ADMIN_USERNAME = auth_config["username"]
+    ADMIN_PASSWORD_SALT = base64.b64decode(auth_config["salt"], validate=True)
+    ADMIN_PASSWORD_HASH = base64.b64decode(auth_config["password_hash"], validate=True)
+    AUTH_ITERATIONS = int(auth_config.get("iterations", AUTH_ITERATIONS))
+    if not isinstance(ADMIN_USERNAME, str) or not ADMIN_USERNAME or len(ADMIN_PASSWORD_SALT) < 16 or len(ADMIN_PASSWORD_HASH) != 32 or AUTH_ITERATIONS < 100_000:
+        raise ValueError("Invalid admin auth settings")
+except FileNotFoundError:
+    AUTH_CONFIG_ERROR = "Admin sign-in is not configured. Run setup_admin.py first."
+except (OSError, ValueError, KeyError, TypeError):
+    AUTH_CONFIG_ERROR = "Admin sign-in settings are invalid. Run setup_admin.py to recreate them."
+SESSION_TTL_SECONDS = 8 * 60 * 60
+SESSIONS = {}
+LOGIN_ATTEMPTS = {}
+AUTH_LOCK = threading.Lock()
 CHANNELS = ["DISP", "BEXT", "LOAD1", "EXT1", "LOAD2", "EXT2", "EXT3", "SUBTIME", "OUTPUT", "LOAD3"]
 DEFAULT_CONFIG = {
     "testing_data_folder": str(DATA / "logs"),
@@ -901,13 +928,78 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _json(self, payload, code=200):
-        self._response(code, json.dumps(payload, allow_nan=False))
+    def _json(self, payload, code=200, extra_headers=None):
+        self._response(code, json.dumps(payload, allow_nan=False), extra_headers=extra_headers)
+
+    @staticmethod
+    def _allowed_host(host):
+        return host in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+
+    @staticmethod
+    def _session_token(cookie_header):
+        try:
+            cookies = SimpleCookie()
+            cookies.load(cookie_header or "")
+            return cookies["tensio_session"].value if "tensio_session" in cookies else ""
+        except Exception:
+            return ""
+
+    def _is_authenticated(self):
+        token = self._session_token(self.headers.get("Cookie"))
+        if not token:
+            return False
+        now = time.monotonic()
+        with AUTH_LOCK:
+            expires = SESSIONS.get(token)
+            if expires is None:
+                return False
+            if expires <= now:
+                SESSIONS.pop(token, None)
+                return False
+            return True
+
+    def _redirect_to_login(self):
+        self.send_response(302)
+        self.send_header("Location", "/")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _login(self, body):
+        if AUTH_CONFIG_ERROR:
+            return self._json({"ok": False, "message": AUTH_CONFIG_ERROR}, 503)
+        username = body.get("username", "")
+        password = body.get("password", "")
+        username = username if isinstance(username, str) else ""
+        password = password if isinstance(password, str) else ""
+        candidate = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), ADMIN_PASSWORD_SALT, AUTH_ITERATIONS)
+        valid_name = hmac.compare_digest(username.encode("utf-8"), ADMIN_USERNAME.encode("utf-8"))
+        valid_password = hmac.compare_digest(candidate, ADMIN_PASSWORD_HASH)
+
+        address = self.client_address[0]
+        now = time.monotonic()
+        with AUTH_LOCK:
+            attempts = [stamp for stamp in LOGIN_ATTEMPTS.get(address, []) if now - stamp < 300]
+            LOGIN_ATTEMPTS[address] = attempts
+            if len(attempts) >= 5:
+                return self._json({"ok": False, "message": "Too many attempts. Please wait five minutes and try again."}, 429,
+                                  {"Retry-After": "300"})
+            if not (valid_name and valid_password):
+                attempts.append(now)
+                return self._json({"ok": False, "message": "Administrator name or password is incorrect."}, 401)
+            LOGIN_ATTEMPTS.pop(address, None)
+            session = secrets.token_urlsafe(32)
+            SESSIONS[session] = now + SESSION_TTL_SECONDS
+
+        cookie = f"tensio_session={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL_SECONDS}"
+        return self._json({"ok": True}, extra_headers={"Set-Cookie": cookie})
 
     def do_GET(self):
-        if self.headers.get("Host") not in {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}:
+        if not self._allowed_host(self.headers.get("Host")):
             return self._json({"ok": False, "message": "Invalid host"}, 403)
         route = urlsplit(self.path).path
+        authenticated = self._is_authenticated()
+        if route.startswith("/api/") and not authenticated:
+            return self._json({"ok": False, "message": "Please sign in to continue."}, 401)
         if route == "/api/state":
             return self._json(STATE.snapshot())
         if route == "/api/report":
@@ -927,7 +1019,12 @@ class Handler(BaseHTTPRequestHandler):
                 "value": result,
                 "error": STATE.plc.last_error if not result else None
             })
-        files = {"/": ("index.html", "text/html; charset=utf-8"),
+        if route in {"/app.js", "/manual.js", "/manual.html"} and not authenticated:
+            return self._redirect_to_login()
+        files = {"/": (("index.html" if authenticated else "login.html"), "text/html; charset=utf-8"),
+                 "/login.html": ("login.html", "text/html; charset=utf-8"),
+                 "/login.js": ("login.js", "application/javascript; charset=utf-8"),
+                 "/auth.css": ("auth.css", "text/css; charset=utf-8"),
                  "/manual.html": ("manual.html", "text/html; charset=utf-8"),
                  "/manual.js": ("manual.js", "application/javascript; charset=utf-8"),
                  "/app.js": ("app.js", "application/javascript; charset=utf-8"),
@@ -941,24 +1038,36 @@ class Handler(BaseHTTPRequestHandler):
         self._response(200, content, mime)
 
     def do_POST(self):
-        if self.headers.get("Host") != f"127.0.0.1:{PORT}":
+        host = self.headers.get("Host")
+        if not self._allowed_host(host):
             return self._json({"ok": False, "message": "Invalid host"}, 403)
         origin = self.headers.get("Origin")
-        if origin and origin != f"http://127.0.0.1:{PORT}":
+        allowed_origins = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
+        if origin and origin not in allowed_origins:
             return self._json({"ok": False, "message": "Invalid origin"}, 403)
-        if self.headers.get("X-CTS-Token") != TOKEN:
-            return self._json({"ok": False, "message": "Invalid page token"}, 403)
         if not self.headers.get("Content-Type", "").startswith("application/json"):
             return self._json({"ok": False, "message": "JSON required"}, 415)
         route = urlsplit(self.path).path
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            max_size = 2_000_000 if route == "/api/report.xlsx" else 100000
+            max_size = 2_000_000 if route == "/api/report.xlsx" else 10000 if route == "/api/login" else 100000
             if size < 0 or size > max_size:
                 raise ValueError("Request too large")
             body = json.loads(self.rfile.read(size))
         except (ValueError, json.JSONDecodeError):
             return self._json({"ok": False, "message": "Invalid request"}, 400)
+        if route == "/api/login":
+            return self._login(body)
+        if not self._is_authenticated():
+            return self._json({"ok": False, "message": "Please sign in to continue."}, 401)
+        if self.headers.get("X-CTS-Token") != TOKEN:
+            return self._json({"ok": False, "message": "Invalid page token"}, 403)
+        if route == "/api/logout":
+            session = self._session_token(self.headers.get("Cookie"))
+            with AUTH_LOCK:
+                SESSIONS.pop(session, None)
+            expired_cookie = "tensio_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
+            return self._json({"ok": True}, extra_headers={"Set-Cookie": expired_cookie})
         if route == "/api/connect":
             result = STATE.connect()
         elif route == "/api/disconnect":

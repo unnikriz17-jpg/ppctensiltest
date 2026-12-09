@@ -6,13 +6,17 @@ The dashboard runs at `http://127.0.0.1:8770/`. Connect starts Modbus TCP at
 The server listens only on loopback.
 ## Run
 
-1. Make sure the Modbus PLC is reachable at `192.168.0.1:502` and the serial
+1. On first use, run `python setup_admin.py` to create the local administrator
+   sign-in. Its credential hash is stored in the ignored `data/admin_auth.json`
+   file and is not included in Git commits.
+2. Make sure the Modbus PLC is reachable at `192.168.0.1:502` and the serial
    controller is available. The measurement bridge uses COM2, 115200 baud.
-2. Optionally copy `data/config.example.json` to `data/config.json` and adjust
+3. Optionally copy `data/config.example.json` to `data/config.json` and adjust
    the controller settings for your machine. Keep local test recordings and
    machine-specific configuration out of source control.
-3. Double-click `start_dashboard.bat` (uses 32-bit Python 3.12).
-4. Click **Connect** for Modbus, then **Online** for the serial controller.
+4. Double-click `start_dashboard.bat` (uses 32-bit Python 3.12).
+5. Sign in with the administrator name and password you set up, then click
+   **Connect** for Modbus and **Online** for the serial controller.
    Use **Offline** to close the serial link and **Disconnect** when done.
 
 The System dialog shows separate Modbus and measurement link status. If the

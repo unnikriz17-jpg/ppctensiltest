@@ -38,6 +38,7 @@ const ICONS = {
   reset: {d:'<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V6h-3.5"/>'},
   moon: {d:'<path d="M12.6 9.4A5.3 5.3 0 0 1 6.6 3.4 5.4 5.4 0 1 0 12.6 9.4z"/>'},
   sun: {d:'<circle cx="8" cy="8" r="3"/><path d="M8 1.4v1.4M8 13.2v1.4M1.4 8h1.4M13.2 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M12.6 3.4l-1 1M4.4 11.6l-1 1"/>'},
+  logout: {d:'<path d="M9.5 3H4.8A1.8 1.8 0 0 0 3 4.8v6.4A1.8 1.8 0 0 0 4.8 13h4.7M7 8h8M12 5l3 3-3 3"/>'},
   expand: {d:'<path d="M6 2H2v4M10 14h4v-4M2 2l4 4M14 14l-4-4M14 6V2h-4M6 14H2v-4M14 2l-4 4M2 14l4-4"/>'},
   clock: {d:'<circle cx="8" cy="8" r="6"/><path d="M8 4.4V8l2.6 1.6"/>'},
   bell: {d:'<path d="M4 11h8l-1.2-2V6a2.8 2.8 0 0 0-5.6 0v3zM6.8 13a1.2 1.2 0 0 0 2.4 0"/>'},
@@ -1556,6 +1557,17 @@ document.addEventListener('DOMContentLoaded', () => {
     localStorage.setItem('cts-theme', next);
     updateThemeIcon();
     if (state) renderCharts(state);
+  });
+  $('logout-btn').addEventListener('click', async () => {
+    try {
+      await fetch('/api/logout', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json','X-CTS-Token':token},
+        body: '{}',
+      });
+    } finally {
+      window.location.replace('/');
+    }
   });
   $('fullscreen-btn').addEventListener('click', () => {
     if (document.fullscreenElement) document.exitFullscreen();

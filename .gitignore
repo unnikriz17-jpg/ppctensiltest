@@ -3,6 +3,7 @@ __pycache__/
 
 # Per-machine controller settings and recorded test data
 /data/config.json
+/data/admin_auth.json
 /data/logs/
 
 # Locally built controller bridge
