@@ -6,6 +6,9 @@ __pycache__/
 /data/admin_auth.json
 /data/logs/
 
+# Full local snapshots contain private machine settings and login data
+/local-backups/
+
 # Locally built controller bridge
 /ControllerBridge.exe
 /ControllerBridge.previous.exe

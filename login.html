@@ -11,7 +11,7 @@
       window.location.replace('http://127.0.0.1:8770/');
     }
   </script>
-  <link rel="stylesheet" href="auth.css">
+  <link rel="stylesheet" href="auth.css?v=20261211-lighter-brand-blue">
   <script src="login.js" defer></script>
 </head>
 <body class="auth-body">
@@ -27,27 +27,6 @@
   <div class="auth-layout">
     <div class="intro-screen" aria-hidden="true">
       <div class="intro-content">
-        <div class="brand-emblem brand-emblem-large">
-          <svg viewBox="0 0 100 100" role="presentation">
-            <defs>
-              <linearGradient id="emblemFill" x1="12" y1="8" x2="90" y2="94" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#8cf4e8"/>
-                <stop offset=".48" stop-color="#35d1c8"/>
-                <stop offset="1" stop-color="#77a7ff"/>
-              </linearGradient>
-              <linearGradient id="cableLine" x1="23" y1="70" x2="77" y2="30" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#ffffff"/>
-                <stop offset="1" stop-color="#9cfff1"/>
-              </linearGradient>
-            </defs>
-            <path class="emblem-ring" d="M50 5.5 89 28v44L50 94.5 11 72V28z" fill="url(#emblemFill)"/>
-            <path d="M23 64.5h15.5a7 7 0 0 0 6.3-4l10.4-21a7 7 0 0 1 6.3-4H77" fill="none" stroke="url(#cableLine)" stroke-width="4.5" stroke-linecap="round"/>
-            <path d="M24 73h52" fill="none" stroke="#d7fffa" stroke-opacity=".75" stroke-width="2" stroke-linecap="round"/>
-            <circle cx="23" cy="64.5" r="5" fill="#fff"/>
-            <circle cx="77" cy="35.5" r="5" fill="#fff"/>
-            <circle cx="55.2" cy="39.5" r="3" fill="#a5fff3"/>
-          </svg>
-        </div>
         <div class="intro-wordmark">
           <span class="intro-overline">PRECISION TEST SYSTEM</span>
           <h1>Tensio<span>Pilot</span></h1>
@@ -59,18 +38,16 @@
 
     <main class="login-stage">
       <div class="login-card">
-        <div class="card-brand-row">
-          <div class="brand-emblem brand-emblem-small" aria-hidden="true">
-            <svg viewBox="0 0 100 100">
-              <path d="M50 5.5 89 28v44L50 94.5 11 72V28z" fill="url(#smallFill)"/>
-              <defs><linearGradient id="smallFill" x1="12" y1="8" x2="90" y2="94" gradientUnits="userSpaceOnUse"><stop stop-color="#8cf4e8"/><stop offset=".48" stop-color="#35d1c8"/><stop offset="1" stop-color="#77a7ff"/></linearGradient></defs>
-              <path d="M23 64.5h15.5a7 7 0 0 0 6.3-4l10.4-21a7 7 0 0 1 6.3-4H77" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/>
-              <path d="M24 73h52" fill="none" stroke="#d7fffa" stroke-opacity=".75" stroke-width="2" stroke-linecap="round"/>
-              <circle cx="23" cy="64.5" r="5" fill="#fff"/><circle cx="77" cy="35.5" r="5" fill="#fff"/>
-            </svg>
+        <div class="product-brand">
+          <div class="product-brand-name">
+            <span class="product-overline">PRECISION TEST SYSTEM</span>
+            <h1>Tensio<span>Pilot</span></h1>
           </div>
-          <div class="card-brand-name"><strong>TensioPilot</strong><span>TEST CONTROL PLATFORM</span></div>
-          <span class="secure-tag"><i></i> LOCAL</span>
+          <div class="company-brand-lockup">
+            <span class="company-brand">HANOCH</span>
+            <span class="company-subbrand">AUTOMATION</span>
+          </div>
+          <span class="secure-tag"><i></i> LOCAL ACCESS</span>
         </div>
 
         <div class="welcome-copy">
@@ -104,7 +81,7 @@
 
         <div class="card-foot"><span class="pulse-dot"></span><span>Dashboard access is protected</span><span class="card-foot-mark">TP <b>·</b> 01</span></div>
       </div>
-      <footer class="auth-footer"><span>© TensioPilot</span><span>OPTICAL CABLE TENSION &amp; COMPRESSION</span></footer>
+      <footer class="auth-footer"><span>©HanochAutomation</span><span>OPTICAL CABLE TENSION &amp; COMPRESSION</span></footer>
     </main>
   </div>
 </body>

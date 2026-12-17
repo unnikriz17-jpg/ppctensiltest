@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import posixpath
 import secrets
 import subprocess
 import sys
@@ -20,6 +21,8 @@ import threading
 import time
 from urllib.parse import urlsplit
 import webbrowser
+import zipfile
+import xml.etree.ElementTree as ET
 
 from modbus_client import PLCClient
 
@@ -57,10 +60,11 @@ SESSIONS = {}
 LOGIN_ATTEMPTS = {}
 AUTH_LOCK = threading.Lock()
 CHANNELS = ["DISP", "BEXT", "LOAD1", "EXT1", "LOAD2", "EXT2", "EXT3", "SUBTIME", "OUTPUT", "LOAD3"]
+DISPLACEMENT_MOTOR_SPEED_FACTOR = 0.625
 DEFAULT_CONFIG = {
     "testing_data_folder": str(DATA / "logs"),
     "specimen_lot_id": "9744", "specimen_shape": "bar(Cylindrical)",
-    "lot_quantity": 9, "out_diameter_mm": 0.0, "load_capacity_kn": 19.61,
+    "lot_quantity": 9, "out_diameter_mm": 0.0, "lot_od_values": [], "load_capacity_kn": 19.61,
     "test_space": "Front", "load_channel": "LOAD1", "strain_channel": "DISP",
     "cable_quantity": 6, "gauge_length_mm": 15000, "load_unit": "N",
     "analog_output_enabled": True, "analog_full_scale_v": 5,
@@ -91,6 +95,262 @@ DEFAULT_CONFIG = {
          "hold_s": 60, "detect_break": False},
     ],
 }
+
+
+def read_tensiopilot_excel_curves(content):
+    """Read time/load curve columns from a TensioPilot Excel workbook."""
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    office_rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package_rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    with zipfile.ZipFile(BytesIO(content)) as workbook:
+        workbook_xml = ET.fromstring(workbook.read("xl/workbook.xml"))
+        relations_xml = ET.fromstring(workbook.read("xl/_rels/workbook.xml.rels"))
+        relations = {item.attrib.get("Id"): item.attrib.get("Target", "")
+                     for item in relations_xml.findall(f"{{{package_rel_ns}}}Relationship")}
+        data_sheet = next((item for item in workbook_xml.findall(f".//{{{main_ns}}}sheet")
+                           if item.attrib.get("name", "").strip().lower() == "data"), None)
+        if data_sheet is None:
+            raise ValueError("This workbook has no Data sheet.")
+        target = relations.get(data_sheet.attrib.get(f"{{{office_rel_ns}}}id"), "")
+        if not target:
+            raise ValueError("The workbook Data sheet could not be located.")
+        sheet_path = target.lstrip("/")
+        if not sheet_path.startswith("xl/"):
+            sheet_path = posixpath.normpath(posixpath.join("xl", sheet_path))
+
+        shared_strings = []
+        if "xl/sharedStrings.xml" in workbook.namelist():
+            strings_xml = ET.fromstring(workbook.read("xl/sharedStrings.xml"))
+            shared_strings = ["".join(node.text or "" for node in item.findall(f".//{{{main_ns}}}t"))
+                              for item in strings_xml.findall(f"{{{main_ns}}}si")]
+
+        def column_number(reference):
+            number = 0
+            for character in reference:
+                if not character.isalpha():
+                    break
+                number = number * 26 + ord(character.upper()) - ord("A") + 1
+            return number - 1
+
+        def cell_text(cell):
+            cell_type = cell.attrib.get("t")
+            if cell_type == "inlineStr":
+                return "".join(node.text or "" for node in cell.findall(f".//{{{main_ns}}}t"))
+            value = cell.find(f"{{{main_ns}}}v")
+            if value is None or value.text is None:
+                return ""
+            if cell_type == "s":
+                try:
+                    return shared_strings[int(value.text)]
+                except (ValueError, IndexError):
+                    return ""
+            return value.text
+
+        sheet_xml = ET.fromstring(workbook.read(sheet_path))
+        rows = []
+        for row in sheet_xml.findall(f".//{{{main_ns}}}sheetData/{{{main_ns}}}row"):
+            cells = {}
+            for cell in row.findall(f"{{{main_ns}}}c"):
+                reference = cell.attrib.get("r", "")
+                if reference:
+                    cells[column_number(reference)] = cell_text(cell)
+            rows.append(cells)
+
+    if not rows:
+        raise ValueError("The Data sheet is empty.")
+    header = rows[0]
+    curves = []
+    for column, label in sorted(header.items()):
+        header_text = str(label).strip()
+        suffix = " time (sec)"
+        if not header_text.lower().endswith(suffix):
+            continue
+        load_column = column + 1
+        load_header = str(header.get(load_column, "")).strip()
+        load_suffix = " load (n)"
+        if not load_header.lower().endswith(load_suffix):
+            continue
+        key = header_text[:-len(suffix)].strip() or f"Curve {len(curves) + 1}"
+        points = []
+        for row in rows[1:]:
+            try:
+                x_value = float(row.get(column, ""))
+                y_value = float(row.get(load_column, ""))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(x_value) and math.isfinite(y_value):
+                points.append([x_value, y_value])
+        if points:
+            curves.append({"key": key, "points": points})
+    if not curves:
+        raise ValueError("No TensioPilot time/load curves were found in the Data sheet.")
+    return curves
+
+
+def _read_excel_sheet_rows(content, sheet_name):
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    office_rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package_rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    with zipfile.ZipFile(BytesIO(content)) as workbook:
+        workbook_xml = ET.fromstring(workbook.read("xl/workbook.xml"))
+        relations_xml = ET.fromstring(workbook.read("xl/_rels/workbook.xml.rels"))
+        relations = {item.attrib.get("Id"): item.attrib.get("Target", "")
+                     for item in relations_xml.findall(f"{{{package_rel_ns}}}Relationship")}
+        sheet = next((item for item in workbook_xml.findall(f".//{{{main_ns}}}sheet")
+                      if item.attrib.get("name", "").strip().lower() == sheet_name.lower()), None)
+        if sheet is None:
+            raise ValueError(f"The workbook has no {sheet_name} sheet.")
+        target = relations.get(sheet.attrib.get(f"{{{office_rel_ns}}}id"), "")
+        if not target:
+            raise ValueError(f"The workbook {sheet_name} sheet could not be located.")
+        target = target.lstrip("/")
+        path = target if target.startswith("xl/") else posixpath.normpath(posixpath.join("xl", target))
+        shared = []
+        if "xl/sharedStrings.xml" in workbook.namelist():
+            strings = ET.fromstring(workbook.read("xl/sharedStrings.xml"))
+            shared = ["".join(node.text or "" for node in entry.findall(f".//{{{main_ns}}}t"))
+                      for entry in strings.findall(f"{{{main_ns}}}si")]
+
+        def col_index(reference):
+            number = 0
+            for char in reference:
+                if not char.isalpha():
+                    break
+                number = number * 26 + ord(char.upper()) - ord("A") + 1
+            return number - 1
+
+        def value_of(cell):
+            cell_type = cell.attrib.get("t")
+            if cell_type == "inlineStr":
+                return "".join(node.text or "" for node in cell.findall(f".//{{{main_ns}}}t"))
+            value = cell.find(f"{{{main_ns}}}v")
+            if value is None or value.text is None:
+                return ""
+            if cell_type == "s":
+                try:
+                    return shared[int(value.text)]
+                except (ValueError, IndexError):
+                    return ""
+            return value.text
+
+        sheet_xml = ET.fromstring(workbook.read(path))
+        indexed_rows = {}
+        for row in sheet_xml.findall(f".//{{{main_ns}}}sheetData/{{{main_ns}}}row"):
+            cells = {}
+            for cell in row.findall(f"{{{main_ns}}}c"):
+                reference = cell.attrib.get("r", "")
+                if reference:
+                    cells[col_index(reference)] = value_of(cell)
+            try:
+                row_number = int(row.attrib.get("r", "0"))
+            except ValueError:
+                row_number = 0
+            if row_number > 0:
+                indexed_rows[row_number] = cells
+        return [
+            [indexed_rows.get(row_number, {}).get(index, "")
+             for index in range(max(indexed_rows.get(row_number, {}), default=-1) + 1)]
+            for row_number in range(1, max(indexed_rows, default=0) + 1)
+        ]
+
+
+def build_tensiopilot_method_xlsx(request_data):
+    if xlsxwriter is None:
+        raise RuntimeError("Excel export requires XlsxWriter. Install the project requirements first.")
+    settings = request_data.get("settings") if isinstance(request_data, dict) else {}
+    settings = settings if isinstance(settings, dict) else {}
+    raw_programs = request_data.get("programs") if isinstance(request_data, dict) else []
+    programs = raw_programs[:50] if isinstance(raw_programs, list) else []
+    output = BytesIO()
+    workbook = xlsxwriter.Workbook(output, {"in_memory": True})
+    method_sheet = workbook.add_worksheet("Test Method")
+    programs_sheet = workbook.add_worksheet("Calibration Programs")
+    title_format = workbook.add_format({"bold": True, "font_size": 14, "bg_color": "#0B2A3F", "font_color": "#FFFFFF"})
+    header_format = workbook.add_format({"bold": True, "bg_color": "#DCEEF0", "border": 1})
+    section_format = workbook.add_format({"bold": True, "bg_color": "#DCEEF0", "border": 1})
+    method_sheet.set_column("A:A", 24)
+    method_sheet.set_column("B:B", 20)
+    method_sheet.set_column("C:E", 18)
+    method_sheet.write("A1", "TensioPilot Test Method", title_format)
+    method_sheet.write_row("A3", ["Specimen setting", "Value"], header_format)
+    method_sheet.write("A4", "LOT ID")
+    method_sheet.write("B4", str(settings.get("specimen_lot_id", "")))
+    for cell, key in (("A5", "lot_quantity"), ("A6", "out_diameter_mm")):
+        method_sheet.write(cell, "LOT quantity" if key == "lot_quantity" else "Diameter (mm)")
+        value = settings.get(key, "")
+        try:
+            method_sheet.write_number(cell.replace("A", "B"), float(value))
+        except (TypeError, ValueError):
+            method_sheet.write(cell.replace("A", "B"), str(value))
+    method_sheet.merge_range("A9:E9", "Control Setup", section_format)
+    method_sheet.write_row("A10", ["Program", "Target value", "Speed (mm/s)", "Holding time (s)", "Direction"], header_format)
+    for row_index, program in enumerate(programs, start=10):
+        if not isinstance(program, dict):
+            continue
+        method_sheet.write_number(row_index, 0, row_index - 9)
+        for column, key in ((1, "target"), (2, "speed"), (3, "hold"), (4, "direction")):
+            value = program.get(key, "")
+            try:
+                if column < 4 and str(value).strip():
+                    method_sheet.write_number(row_index, column, float(value))
+                else:
+                    method_sheet.write(row_index, column, str(value))
+            except (TypeError, ValueError):
+                method_sheet.write(row_index, column, str(value))
+    programs_sheet.set_column("A:A", 12)
+    programs_sheet.set_column("B:C", 20)
+    programs_sheet.set_column("D:D", 16)
+    programs_sheet.set_column("E:E", 16)
+    programs_sheet.write_row("A1", ["Program", "Target load", "Speed (mm/s)", "Direction", "Hold (s)"], header_format)
+    for index, program in enumerate(programs, start=2):
+        if not isinstance(program, dict):
+            continue
+        values = [index - 1, program.get("target", ""), program.get("speed", ""), program.get("direction", "forward"), program.get("hold", "")]
+        for column, value in enumerate(values):
+            if column == 0:
+                programs_sheet.write_number(index - 1, column, value)
+                continue
+            try:
+                if column in {1, 2, 4} and str(value).strip():
+                    programs_sheet.write_number(index - 1, column, float(value))
+                else:
+                    programs_sheet.write(index - 1, column, str(value))
+            except (TypeError, ValueError):
+                programs_sheet.write(index - 1, column, str(value))
+    workbook.close()
+    return output.getvalue()
+
+
+def read_tensiopilot_method_xlsx(content):
+    rows = _read_excel_sheet_rows(content, "Test Method")
+    programs_rows = _read_excel_sheet_rows(content, "Calibration Programs")
+    if not rows or not rows[0] or str(rows[0][0]).strip() != "TensioPilot Test Method":
+        raise ValueError("This is not a TensioPilot Test Method workbook.")
+    labels = {str(row[0]).strip().lower():row[1] for row in rows if len(row) > 1}
+    quantity = float(labels.get("lot quantity", 0) or 0)
+    diameter_text = labels.get("diameter (mm)", "")
+    settings = {
+        "specimen_lot_id":str(labels.get("lot id", "")),
+        "lot_quantity":int(quantity),
+        "out_diameter_mm":float(diameter_text or 0),
+    }
+    if int(quantity) != quantity or quantity < 1 or quantity > 1000:
+        raise ValueError("LOT quantity in the method workbook must be from 1 to 1000.")
+    if not math.isfinite(settings["out_diameter_mm"]) or settings["out_diameter_mm"] < 0:
+        raise ValueError("Diameter in the method workbook must be a valid non-negative number.")
+    programs = []
+    for row in programs_rows[1:51]:
+        if not any(str(value).strip() for value in row):
+            continue
+        values = row + [""] * max(0, 5 - len(row))
+        programs.append({
+            "id":len(programs) + 1,
+            "target":str(values[1]),
+            "speed":str(values[2] or "10"),
+            "direction":"backward" if str(values[3]).strip().lower() == "backward" else "forward",
+            "hold":str(values[4] or "0"),
+        })
+    return {"format":"tensiopilot-test-method-v1", "settings":settings, "programs":programs}
 
 
 class ControllerState:
@@ -377,6 +637,8 @@ class ControllerState:
                     raise ValueError
             except (TypeError, ValueError):
                 return {"ok": False, "message": "Invalid automatic stage parameters"}
+            if channel == "DISP":
+                speed *= DISPLACEMENT_MOTOR_SPEED_FACTOR
             return self._bridge_command(name, channel, speed, compare, dest, arrived)
         if name == "controller_halt":
             if channel not in CHANNELS:
@@ -392,19 +654,32 @@ class ControllerState:
                     if channel not in CHANNELS:
                         return {"ok": False, "message": "Invalid jog channel"}
                     try:
-                        if speed is None or float(speed) <= 0:
+                        speed = float(speed)
+                        if speed <= 0:
                             return {"ok": False, "message": "Jog speed must be positive"}
                     except (TypeError, ValueError):
                         return {"ok": False, "message": "Invalid jog speed"}
+                    if channel == "DISP":
+                        speed *= DISPLACEMENT_MOTOR_SPEED_FACTOR
             return self.plc.command(name, channel=channel, speed=speed, dest=dest)
 
     def save_config(self, values):
         try:
+            raw_lot_od_values = values.get("lot_od_values", self.config.get("lot_od_values", []))
+            if not isinstance(raw_lot_od_values, list) or len(raw_lot_od_values) > 50:
+                raise ValueError("Invalid LOT outer diameter list")
+            default_diameter = float(values["out_diameter_mm"])
+            lot_od_values = [
+                float(raw_lot_od_values[index]) if index < len(raw_lot_od_values) and raw_lot_od_values[index] is not None
+                else default_diameter
+                for index in range(50)
+            ]
             config = {
                 "specimen_lot_id": str(values["specimen_lot_id"])[:32],
                 "specimen_shape": str(values["specimen_shape"]),
                 "lot_quantity": int(values["lot_quantity"]),
                 "out_diameter_mm": float(values["out_diameter_mm"]),
+                "lot_od_values": lot_od_values,
                 "load_capacity_kn": float(values["load_capacity_kn"]),
                 "test_space": str(values["test_space"])[:32],
                 "load_channel": str(values["load_channel"]),
@@ -451,6 +726,8 @@ class ControllerState:
                 raise ValueError("Lot quantity or load capacity out of range")
             if not (0 <= config["out_diameter_mm"] <= 1000000):
                 raise ValueError("Out diameter out of range")
+            if any(not (0 <= diameter <= 1000000) for diameter in config["lot_od_values"]):
+                raise ValueError("LOT outer diameter out of range")
             if not (1 <= config["cable_quantity"] <= 1000 and 0 < config["gauge_length_mm"] <= 1000000):
                 raise ValueError("Cable quantity or gauge length out of range")
             if not (1 <= config["bridge_port"] <= 256 and 300 <= config["bridge_baud"] <= 4000000 and 100 <= config["bridge_interval_ms"] <= 60000):
@@ -724,6 +1001,7 @@ class ControllerState:
         with self.lock:
             config = dict(self.config)
             history = list(self.history)
+            current_values = dict(self.values)
         if isinstance(request_data.get("report_template"), list):
             config["report_template"] = request_data["report_template"]
 
@@ -733,6 +1011,48 @@ class ControllerState:
                 return number if math.isfinite(number) else None
             except (TypeError, ValueError):
                 return None
+
+        lot_rows = []
+        raw_lot_rows = request_data.get("lot_rows")
+        if isinstance(raw_lot_rows, list):
+            for item in raw_lot_rows[:50]:
+                if not isinstance(item, dict):
+                    continue
+                program_loads = []
+                for load in item.get("programLoads", [])[:50] if isinstance(item.get("programLoads"), list) else []:
+                    if not isinstance(load, dict):
+                        continue
+                    force = finite(load.get("forceN"))
+                    program = load.get("program")
+                    if force is not None:
+                        program_loads.append({"program": str(program or ""), "forceN": force})
+                lot_rows.append({
+                    "number": item.get("number", len(lot_rows) + 1),
+                    "lotId": str(item.get("lotId", config.get("specimen_lot_id", "")))[:64],
+                    "odMm": finite(item.get("odMm")),
+                    "maximumForceN": finite(item.get("maximumForceN")),
+                    "maximumStrainPercent": finite(item.get("maximumStrainPercent")),
+                    "longExtensionMm": finite(item.get("longExtensionMm")),
+                    "programLoads": program_loads,
+                })
+        if not lot_rows:
+            quantity = max(0, min(50, int(config.get("lot_quantity", 0) or 0)))
+            diameters = config.get("lot_od_values") if isinstance(config.get("lot_od_values"), list) else []
+            fallback_force = finite(config.get("load_capacity_kn"))
+            fallback_force = fallback_force * 1000 if fallback_force is not None else None
+            fallback_strain = finite(config.get("analog_strain_percent"))
+            fallback_extension = finite(current_values.get("BEXT"))
+            for index in range(quantity):
+                diameter = finite(diameters[index]) if index < len(diameters) else finite(config.get("out_diameter_mm"))
+                lot_rows.append({
+                    "number": index + 1,
+                    "lotId": str(config.get("specimen_lot_id", ""))[:64],
+                    "odMm": diameter,
+                    "maximumForceN": fallback_force,
+                    "maximumStrainPercent": fallback_strain,
+                    "longExtensionMm": fallback_extension,
+                    "programLoads": [],
+                })
 
         def normalize_series(raw):
             result = []
@@ -823,8 +1143,10 @@ class ControllerState:
         workbook.set_properties({"title": "Cable tensile test report", "subject": "Overlay chart report"})
         sheet = workbook.add_worksheet("Sheet1")
         data_sheet = workbook.add_worksheet("Data")
+        lot_sheet = workbook.add_worksheet("LOT Rows")
         sheet.hide_gridlines(2)
         data_sheet.hide_gridlines(2)
+        lot_sheet.hide_gridlines(2)
         sheet.set_landscape()
         sheet.fit_to_pages(1, 1)
         sheet.set_margins(0.25, 0.25, 0.25, 0.25)
@@ -833,6 +1155,12 @@ class ControllerState:
         sheet.set_column("C:C", 22)
         sheet.set_column("D:D", 24)
         data_sheet.set_column("A:Z", 16)
+        lot_sheet.set_column("A:A", 10)
+        lot_sheet.set_column("B:B", 20)
+        lot_sheet.set_column("C:C", 14)
+        lot_sheet.set_column("D:E", 22)
+        lot_sheet.set_column("F:F", 20)
+        lot_sheet.set_column("G:G", 52)
 
         green = "#C6E8C1"
         green_dark = "#B4DDB0"
@@ -845,6 +1173,24 @@ class ControllerState:
         header_format = workbook.add_format({"font_name": "Arial", "font_size": 10, "bold": True, "align": "center", "valign": "vcenter", "bg_color": green_dark, "border": 1, "border_color": border, "text_wrap": True})
         note_format = workbook.add_format({"font_name": "Arial", "font_size": 10, "italic": True, "align": "center", "valign": "vcenter", "bg_color": green, "border": 1, "border_color": border})
         date_format = workbook.add_format({"font_name": "Arial", "font_size": 10, "align": "center", "valign": "vcenter", "bg_color": green, "border": 1, "border_color": border, "num_format": "yyyy-mm-dd"})
+
+        lot_sheet.merge_range("A1:G1", "LOT Rows", title_format)
+        lot_sheet.write_row("A2", ["No.", "LOT ID", "OD (mm)", "Maximum Force (N)", "Maximum strain (%)", "Long Extension (mm)", "Program loads (N)"], header_format)
+        for row_index, item in enumerate(lot_rows, start=2):
+            program_text = "; ".join(
+                f"Program {load['program']}: {load['forceN']:.3f} N"
+                for load in item.get("programLoads", [])
+            )
+            lot_sheet.write(row_index, 0, item.get("number", row_index - 1), value_format)
+            lot_sheet.write(row_index, 1, item.get("lotId", ""), value_text_format)
+            lot_sheet.write(row_index, 2, item.get("odMm"), value_format)
+            lot_sheet.write(row_index, 3, item.get("maximumForceN"), value_format)
+            lot_sheet.write(row_index, 4, item.get("maximumStrainPercent"), value_format)
+            lot_sheet.write(row_index, 5, item.get("longExtensionMm"), value_format)
+            lot_sheet.write(row_index, 6, program_text, value_text_format)
+        if lot_rows:
+            lot_sheet.autofilter(1, 0, len(lot_rows) + 1, 6)
+        lot_sheet.freeze_panes(2, 0)
 
         sheet.set_row(0, 22)
         sheet.merge_range("A1:D1", report_value("Reportheader", default="Cable tensile test report"), title_format)
@@ -1045,9 +1391,29 @@ class Handler(BaseHTTPRequestHandler):
         allowed_origins = {f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
         if origin and origin not in allowed_origins:
             return self._json({"ok": False, "message": "Invalid origin"}, 403)
+        route = urlsplit(self.path).path
+        if route in {"/api/open-data.xlsx", "/api/open-method.xlsx"}:
+            if not self.headers.get("Content-Type", "").startswith("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"):
+                return self._json({"ok": False, "message": "Excel workbook required"}, 415)
+            if not self._is_authenticated():
+                return self._json({"ok": False, "message": "Please sign in to continue."}, 401)
+            if self.headers.get("X-CTS-Token") != TOKEN:
+                return self._json({"ok": False, "message": "Invalid page token"}, 403)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if size <= 0 or size > 25_000_000:
+                    raise ValueError("Excel file must be smaller than 25 MB")
+                workbook_bytes = self.rfile.read(size)
+                if route == "/api/open-data.xlsx":
+                    curves = read_tensiopilot_excel_curves(workbook_bytes)
+                    payload = {"ok": True, "curves": curves}
+                else:
+                    payload = {"ok": True, **read_tensiopilot_method_xlsx(workbook_bytes)}
+            except (ValueError, KeyError, OSError, zipfile.BadZipFile, ET.ParseError) as exc:
+                return self._json({"ok": False, "message": str(exc) or "Could not read Excel workbook"}, 400)
+            return self._json(payload)
         if not self.headers.get("Content-Type", "").startswith("application/json"):
             return self._json({"ok": False, "message": "JSON required"}, 415)
-        route = urlsplit(self.path).path
         try:
             size = int(self.headers.get("Content-Length", "0"))
             max_size = 2_000_000 if route == "/api/report.xlsx" else 10000 if route == "/api/login" else 100000
@@ -1092,6 +1458,12 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, RuntimeError, ValueError) as exc:
                 return self._json({"ok": False, "message": str(exc)}, 500)
             return self._response(200, report, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", {"Content-Disposition": 'attachment; filename="tensiopilot_report.xlsx"'})
+        elif route == "/api/test-method.xlsx":
+            try:
+                method_workbook = build_tensiopilot_method_xlsx(body)
+            except (OSError, RuntimeError, ValueError) as exc:
+                return self._json({"ok": False, "message": str(exc)}, 500)
+            return self._response(200, method_workbook, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", {"Content-Disposition": 'attachment; filename="tensiopilot_test_method.xlsx"'})
         else:
             return self._json({"ok": False, "message": "Not found"}, 404)
         self._json(result, 200 if result["ok"] else 400)

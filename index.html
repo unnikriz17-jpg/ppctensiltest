@@ -9,24 +9,38 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js?v=dialog-close-fix" defer></script>
+  <script src="/app.js?v=chart-header-clean" defer></script>
 </head>
 <body>
   <div class="shell">
     <header class="topbar">
-      <div class="identity"><div class="mark">HL</div><div><strong>TensioPilot</strong><span>Optical cable tension &amp; compression</span></div></div>
+      <div class="identity"><div class="mark" aria-hidden="true"><svg viewBox="0 0 100 100" focusable="false"><defs><linearGradient id="header-logo-fill" x1="12" y1="8" x2="90" y2="94" gradientUnits="userSpaceOnUse"><stop stop-color="#b2ebf2"/><stop offset=".48" stop-color="#35d1c8"/><stop offset="1" stop-color="#77a7ff"/></linearGradient></defs><path d="M50 5.5 89 28v44L50 94.5 11 72V28z" fill="url(#header-logo-fill)"/><path d="M23 64.5h15.5a7 7 0 0 0 6.3-4l10.4-21a7 7 0 0 1 6.3-4H77" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M24 73h52" fill="none" stroke="#d7fffa" stroke-opacity=".75" stroke-width="2" stroke-linecap="round"/><circle cx="23" cy="64.5" r="5" fill="#fff"/><circle cx="77" cy="35.5" r="5" fill="#fff"/></svg></div><div><strong>TensioPilot</strong><span>Optical cable tension &amp; compression</span></div></div>
       <div class="topbar-tools"><span id="live-clock" class="live-clock" data-icon="clock"><span>--:--:--</span></span><button id="theme-btn" class="icon-btn" data-icon="moon" data-icon-only title="Toggle dark mode"></button><button id="logout-btn" class="icon-btn logout-btn" data-icon="logout" data-icon-only title="Sign out" aria-label="Sign out"></button></div>
       <div class="connection"><span id="status-dot" class="dot"></span><span id="status-text">Disconnected</span><small id="version-text">PLC · not connected</small><small id="measurement-status">Measurements · disconnected</small></div>
     </header>
 
+    <input id="open-data-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+    <input id="open-method-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+
     <nav class="toolbar" aria-label="Main controls">
+      <details id="file-menu" class="file-menu">
+        <summary class="tool file-menu-toggle" data-icon="open"><span>File</span></summary>
+        <div class="file-menu-panel" role="group" aria-label="File actions">
+          <button id="open-data-btn" class="file-menu-action" type="button" data-icon="open" title="Open a TensioPilot Excel workbook"><span>Open</span></button>
+          <button id="save-data-btn" class="file-menu-action" type="button" data-icon="save" title="Save test data and revised conditions to Excel"><span>Save</span></button>
+          <button id="print-chart-btn" class="file-menu-action" type="button" data-icon="chart" title="Download the overlay chart with its data"><span>Print Chart</span></button>
+          <span class="file-menu-separator" role="separator"></span>
+          <button id="open-method-btn" class="file-menu-action" type="button" data-icon="open" title="Open a saved TensioPilot test method"><span>Open Test Method</span></button>
+          <button id="save-method-btn" class="file-menu-action" type="button" data-icon="save" title="Save the current TensioPilot test method"><span>Save Test Method</span></button>
+        </div>
+      </details>
       <button id="connect-btn" class="tool primary" data-icon="link"><span>Connect</span></button>
       <button id="disconnect-btn" class="tool" data-icon="unlink"><span>Disconnect</span></button>
       <div class="divider"></div>
       <button id="specimen-btn" class="tool" data-icon="clipboard"><span>Specimen</span></button>
       <button id="calibration-btn" class="tool" data-icon="scale"><span>Control Setup</span></button>
-      <button id="calibration-lot-start-btn" class="tool primary" type="button"><span>Run LOT Calibration</span></button>
-      <button id="calibration-lot-stop-btn" class="tool" type="button" hidden disabled><span>Stop LOT Calibration</span></button>
+      <button id="calibration-lot-start-btn" class="tool primary" type="button" data-icon="play"><span>Run LOT Calibration</span></button>
+      <button id="calibration-lot-stop-btn" class="tool" type="button" data-icon="stop" hidden disabled><span>Stop LOT Calibration</span></button>
       <button id="system-btn" class="tool" data-icon="settings"><span>System</span></button>
       <div class="divider"></div>
       <button id="chart-btn" class="tool" data-icon="chart"><span>Chart</span></button>
@@ -52,13 +66,13 @@
         </section>
 
         <section class="charts">
-          <article class="panel chart-panel"><div class="panel-head"><div><small>LIVE CURVE</small><h2 id="overlay-chart-title">Overlay Curve</h2></div><div class="chart-head-meta"><span id="overlay-axis-info">Strain → Load</span><button id="overlay-clear-btn" class="chart-clear-btn" type="button" data-icon="trash" data-icon-only aria-label="Clear overlay graphs" title="Clear overlay graphs" disabled></button></div></div><div id="overlay-legend" class="chart-legend" aria-label="Overlay curve legend"></div><div class="chart-scroll"><canvas id="overlay-chart" aria-label="Load versus strain chart"></canvas></div></article>
-          <article class="panel chart-panel"><div class="panel-head"><div><small>LIVE CURVE</small><h2 id="single-chart-title">Test Curve</h2></div><span id="single-axis-info">Time → Single cable load</span></div><div class="chart-scroll"><canvas id="single-chart" aria-label="Single cable load versus time chart"></canvas></div></article>
+          <article class="panel chart-panel"><div class="panel-head"><div><small>LIVE CURVE</small><h2 id="overlay-chart-title">Overlay Curve</h2></div><div class="chart-head-meta"><button id="overlay-clear-btn" class="chart-clear-btn" type="button" data-icon="trash" data-icon-only aria-label="Clear overlay graphs" title="Clear overlay graphs" disabled></button></div></div><div class="chart-legend-bar"><div id="overlay-legend" class="chart-legend" aria-label="Overlay curve legend"></div><div class="chart-legend-controls"><button id="overlay-select-all-btn" class="text-button" type="button" disabled>Select all</button><button id="overlay-deselect-all-btn" class="text-button" type="button" disabled>Deselect all</button></div></div><div class="chart-scroll"><canvas id="overlay-chart" aria-label="Load versus strain chart"></canvas></div></article>
+          <article class="panel chart-panel"><div class="panel-head"><div><small>LIVE CURVE</small><h2 id="single-chart-title">Test Curve</h2></div></div><div class="chart-scroll"><canvas id="single-chart" aria-label="Single cable load versus time chart"></canvas></div></article>
         </section>
 
         <section class="lower-grid">
           <article class="panel specimen-panel"><div class="panel-head"><div><small>ACTIVE SETUP</small><h2>Specimen</h2></div><button id="edit-specimen-inline" class="text-button" data-icon="edit" hidden>Edit setup</button></div><dl id="specimen-summary"></dl></article>
-          <article class="panel lot-rows-panel"><div class="panel-head"><div><small>SPECIMEN LIST</small><h2>LOT rows</h2></div><div class="lot-head"><input id="lot-filter" class="lot-filter" type="search" placeholder="Filter rows…" aria-label="Filter LOT rows"><span id="lot-rows-count">—</span></div></div><div class="lot-rows-wrap"><table class="lot-rows"><thead><tr><th>No.</th><th>OD (mm)</th><th>Maximum Force(N)</th><th>Maximum strain(%)</th><th>Long Extension</th></tr></thead><tbody id="lot-rows-body"></tbody></table></div></article>
+          <article class="panel lot-rows-panel"><div class="panel-head"><div><small>SPECIMEN LIST</small><h2>LOT rows</h2></div><div class="lot-head"><input id="lot-filter" class="lot-filter" type="search" placeholder="Filter rows…" aria-label="Filter LOT rows"><button id="clear-lot-results-btn" class="text-button" type="button" title="Clear saved calibration results for this LOT ID">Clear results</button><span id="lot-rows-count">—</span></div></div><div class="lot-rows-wrap"><table class="lot-rows"><thead><tr><th>No.</th><th>LOT ID</th><th>OD (mm)</th><th>Maximum Force(N)</th><th>Maximum strain(%)</th><th>Long Extension</th></tr></thead><tbody id="lot-rows-body"></tbody></table></div></article>
         </section>
       </main>
 
@@ -193,14 +207,14 @@
         <label>Overlay chart id<input name="overlayChartId" type="text" placeholder="Overlay Curve"></label>
         <div class="axis-group">
           <strong>Y-axis</strong>
-          <label>Channel<select name="yAxisChannel"><option value="displacement">Displacement</option><option value="load">Load</option><option value="strain">Strain</option><option value="time">Time</option></select></label>
+          <label>Channel<select name="yAxisChannel"><option value="displacement">Displacement</option><option value="load">Load</option><option value="single_cable">Single cable load</option><option value="strain">Strain</option><option value="time">Time</option></select></label>
           <label>Minimum<input name="yMin" type="number" step="any" placeholder="Auto"></label>
           <label>Maximum<input name="yMax" type="number" step="any" placeholder="Auto"></label>
           <label>Scale step<input name="yStep" type="number" min="0" step="any" placeholder="Auto"></label>
         </div>
         <div class="axis-group">
           <strong>X-axis</strong>
-          <label>Channel<select name="xAxisChannel"><option value="displacement">Displacement</option><option value="load">Load</option><option value="strain">Strain</option><option value="time">Time</option></select></label>
+          <label>Channel<select name="xAxisChannel"><option value="displacement">Displacement</option><option value="load">Load</option><option value="single_cable">Single cable load</option><option value="strain">Strain</option><option value="time">Time</option></select></label>
           <label>Minimum<input name="xMin" type="number" step="any" placeholder="Auto"></label>
           <label>Maximum<input name="xMax" type="number" step="any" placeholder="Auto"></label>
           <label>Scale step<input name="xStep" type="number" min="0" step="any" placeholder="Auto"></label>

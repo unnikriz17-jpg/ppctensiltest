@@ -7,10 +7,6 @@ document.addEventListener('click', (event) => {
     (event.target instanceof HTMLDialogElement && event.target.open ? event.target : null);
   if (!dialog) return;
   if (closeButton) event.preventDefault();
-  if (dialog.id === 'calibration-dialog' && activeCalibrationRun) {
-    finishCalibrationRun('Stopped manually');
-    return;
-  }
   if (dialog.open) dialog.close();
 }, true);
 
@@ -44,6 +40,8 @@ const ICONS = {
   bell: {d:'<path d="M4 11h8l-1.2-2V6a2.8 2.8 0 0 0-5.6 0v3zM6.8 13a1.2 1.2 0 0 0 2.4 0"/>'},
   chart: {d:'<path d="M3 13V2.5M3 13h11M5.5 10.2l2.6-3.2 2.4 2.1 3.2-4.1"/>'},
   report: {d:'<path d="M4 2.5h5l3 3V13.5H4zM9 2.5v3h3M6 8h4M6 10.5h4"/>'},
+  open: {d:'<path d="M2.5 5.5h4l1.5 1.7h5.5v5.3h-11zM2.5 5.5V3.8h4l1.5 1.7M8 10h4M10 8l2 2-2 2"/>'},
+  save: {d:'<path d="M2.5 2.5h8l3 3v8h-11zM5 2.5v4h5v-4M5 13.5V9h6v4.5"/>'},
 };
 
 const CHANNEL_OPTIONS = [
@@ -63,6 +61,7 @@ const chartSampleKeys = new Set();
 let activeCalibrationCurve = null;
 let activeLotCurve = null;
 const completedCalibrationCurves = [];
+let loadedDataCurve = null;
 let reportOverlaySeries = [];
 const overlayParameters = ['displacement', 'load', 'strain', 'time', 'single_cable', 'long_extension', 'extension', 'output'];
 const defaultOverlayColors = {displacement:'#2056b7', load:'#0b9eb0', strain:'#d64e7b', time:'#de8a24', single_cable:'#168042', long_extension:'#8c54c7', extension:'#df6f49', output:'#a47a12'};
@@ -75,7 +74,7 @@ try {
   const savedChartConfig = localStorage.getItem('cts-chart-config');
   if (savedChartConfig) chartConfig = {...defaultChartConfig, ...JSON.parse(savedChartConfig)};
 } catch (_) { /* keep defaults if saved setup is invalid */ }
-const allowedAxisChannels = new Set(['displacement', 'load', 'strain', 'time']);
+const allowedAxisChannels = new Set(['displacement', 'load', 'single_cable', 'strain', 'time']);
 if (!allowedAxisChannels.has(chartConfig.xAxisChannel)) chartConfig.xAxisChannel = defaultChartConfig.xAxisChannel;
 if (!allowedAxisChannels.has(chartConfig.yAxisChannel)) chartConfig.yAxisChannel = defaultChartConfig.yAxisChannel;
 
@@ -168,14 +167,41 @@ async function post(path, body = {}, quiet = false) {
   }
 }
 
+function lotRowsForExport(cfg, values) {
+  const quantity = Number.isFinite(Number(cfg.lot_quantity))
+    ? Math.max(0, Math.min(50, Number(cfg.lot_quantity)))
+    : 0;
+  const defaultDiameter = Number.isFinite(Number(cfg.out_diameter_mm)) ? Number(cfg.out_diameter_mm) : null;
+  const lotDiameters = Array.isArray(cfg.lot_od_values) ? cfg.lot_od_values : [];
+  const fallbackForce = Number.isFinite(Number(cfg.load_capacity_kn)) ? Number(cfg.load_capacity_kn) * 1000 : null;
+  const strain = Number.isFinite(Number(cfg.analog_strain_percent)) ? Number(cfg.analog_strain_percent) : null;
+  const longExtension = values && Number.isFinite(Number(values.BEXT)) ? Number(values.BEXT) : null;
+  return Array.from({length: quantity}, (_, index) => {
+    const programLoads = completedLotProgramLoads(index + 1, cfg) || [];
+    const maximumForce = programLoads.length
+      ? Math.max(...programLoads.map(item => item.singleLoadN))
+      : fallbackForce;
+    return {
+      number: index + 1,
+      lotId: String(cfg.specimen_lot_id || ''),
+      odMm: Number.isFinite(Number(lotDiameters[index])) ? Number(lotDiameters[index]) : defaultDiameter,
+      maximumForceN: maximumForce,
+      maximumStrainPercent: strain,
+      longExtensionMm: longExtension,
+      programLoads: programLoads.map(item => ({program: item.programNumber, forceN: item.singleLoadN})),
+    };
+  });
+}
+
 function reportExportPayload() {
   const rows = $('report-rows')?.rows?.length ? collectReportRows() : reportRowsFromConfig();
   return {
     report_template: rows,
+    lot_rows: lotRowsForExport(config || {}, state?.values),
     overlay_series: reportOverlaySeries,
     overlay_chart_title: (chartConfig.overlayChartId || '').trim() || 'Overlay chart',
-    overlay_x_label: 'Time (sec)',
-    overlay_y_label: `Load (${config?.load_unit || 'N'})`,
+    overlay_x_label: chartAxisLabel(chartConfig.xAxisChannel, config),
+    overlay_y_label: chartAxisLabel(chartConfig.yAxisChannel, config),
   };
 }
 
@@ -197,7 +223,7 @@ async function downloadExcelReport(event) {
         if (result.message) message = result.message;
       } catch (_) { /* keep the HTTP error */ }
       notice(message, true);
-      return;
+      return false;
     }
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
@@ -208,8 +234,131 @@ async function downloadExcelReport(event) {
     download.click();
     download.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
   } catch (error) {
     notice(`Excel download failed: ${error.message}`, true);
+    return false;
+  }
+}
+
+async function openTestData(file) {
+  if (!file) return;
+  try {
+    if (!file.name.toLowerCase().endsWith('.xlsx')) throw new Error('Choose a TensioPilot Excel workbook (.xlsx).');
+    const response = await fetch('/api/open-data.xlsx', {
+      method:'POST',
+      headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','X-CTS-Token':token},
+      body:await file.arrayBuffer(),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.message || `Could not read workbook (${response.status})`);
+    const curves = Array.isArray(result.curves) ? result.curves : [];
+    if (!curves.length) throw new Error('The workbook has no readable TensioPilot test curves.');
+    loadedDataCurve = {key:file.name, lotId:file.name.replace(/\.[^.]+$/, ''), curves, points:curves[0].points};
+    renderCharts(state || {history:[], config:config || {}});
+    const pointCount = curves.reduce((total, curve) => total + curve.points.length, 0);
+    notice(`Opened ${file.name} · ${curves.length} curve${curves.length === 1 ? '' : 's'} · ${pointCount.toLocaleString()} readings`);
+  } catch (error) {
+    notice(`Could not open test data: ${error.message}`, true);
+  }
+}
+
+async function saveTestData() {
+  try {
+    if (!config) { notice('Test setup is still loading. Try saving again in a moment.', true); return; }
+    const reportTemplate = $('report-rows')?.rows?.length ? collectReportRows() : reportRowsFromConfig();
+    const savedConfig = await post('/api/config', {...(config || {}), report_template:reportTemplate}, true);
+    if (!savedConfig.ok) { notice('Could not save the revised environment and condition data.', true); return; }
+    config = {...(config || {}), report_template:reportTemplate};
+    const saved = await downloadExcelReport({preventDefault(){}, currentTarget:$('main-download-excel-btn')});
+    if (saved) {
+      notice('Test data saved successfully as an Excel workbook');
+    }
+  } catch (error) {
+    notice(`Could not save test data: ${error.message}`, true);
+  }
+}
+
+async function saveTestMethod() {
+  if (!config) { notice('Test setup is still loading. Try again in a moment.', true); return; }
+  const settings = Object.fromEntries(['specimen_lot_id','lot_quantity','out_diameter_mm']
+    .filter(key => config[key] !== undefined).map(key => [key, config[key]]));
+  const programs = calibrationRows.slice(0, 50).map((row, index) => ({
+    id:index + 1,
+    target:String(row.target ?? ''),
+    speed:String(row.speed ?? '10'),
+    direction:row.direction === 'backward' ? 'backward' : 'forward',
+    hold:String(row.hold ?? '0'),
+  }));
+  try {
+    const response = await fetch('/api/test-method.xlsx', {
+      method:'POST',
+      headers:{'Content-Type':'application/json','X-CTS-Token':token},
+      body:JSON.stringify({settings, programs}),
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.includes('spreadsheetml')) {
+      let message = `Test Method save failed (${response.status})`;
+      try { const result = await response.json(); if (result.message) message = result.message; } catch (_) { /* keep status */ }
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement('a');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    download.href = url;
+    download.download = `tensiopilot_test_method_${stamp}.xlsx`;
+    document.body.append(download); download.click(); download.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice('Test Method saved as an Excel workbook');
+  } catch (error) {
+    notice(`Could not save Test Method: ${error.message}`, true);
+  }
+}
+
+async function openTestMethod(file) {
+  if (!file) return;
+  if (!config) { notice('Test setup is still loading. Try opening the method again in a moment.', true); return; }
+  if (activeCalibrationRun || calibrationLotFlow) {
+    notice('Stop the active calibration before opening a Test Method', true);
+    return;
+  }
+  try {
+    if (!file.name.toLowerCase().endsWith('.xlsx')) throw new Error('Choose a TensioPilot Test Method Excel workbook (.xlsx).');
+    const response = await fetch('/api/open-method.xlsx', {
+      method:'POST',
+      headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','X-CTS-Token':token},
+      body:await file.arrayBuffer(),
+    });
+    const method = await response.json();
+    if (!response.ok || !method.ok) throw new Error(method.message || `Workbook read failed (${response.status})`);
+    if (method.format !== 'tensiopilot-test-method-v1' || !method.settings || typeof method.settings !== 'object') {
+      throw new Error('Choose a TensioPilot Test Method Excel workbook.');
+    }
+    const configKeys = ['specimen_lot_id','lot_quantity','out_diameter_mm'];
+    const settings = Object.fromEntries(configKeys.filter(key => method.settings[key] !== undefined).map(key => [key, method.settings[key]]));
+    const updatedConfig = {...config, ...settings};
+    const saved = await post('/api/config', updatedConfig, true);
+    if (!saved.ok) throw new Error('The method settings were rejected. Check the file values and try again.');
+    config = updatedConfig;
+    const programs = Array.isArray(method.programs) ? method.programs.slice(0, 50) : [];
+    calibrationRows = programs.length
+      ? programs.map((program, index) => newCalibrationRow({
+          id:index + 1,
+          target:String(program.target ?? ''),
+          speed:String(program.speed ?? '10'),
+          direction:program.direction === 'backward' ? 'backward' : 'forward',
+          hold:String(program.hold ?? '0'),
+        }))
+      : [newCalibrationRow()];
+    saveCalibrationRows();
+    renderCalibrationRows();
+    renderCalibrationResults();
+    updateCalibrationUi();
+    renderLotRows(config, state?.values);
+    notice(`Opened Test Method · ${file.name}`);
+  } catch (error) {
+    notice(`Could not open Test Method: ${error.message}`, true);
   }
 }
 
@@ -372,16 +521,78 @@ function currentCalibrationLoad() {
   return Number.isFinite(value) ? value : null;
 }
 
+function currentCalibrationSingleLoadN() {
+  if (!state || !config || !state.values) return null;
+  const value = metrics(state.values, config).single;
+  if (!Number.isFinite(value)) return null;
+  return config.load_unit === 'kN' ? value * 1000 : value;
+}
+
+function completedLotProgramLoads(lotIndex, cfg) {
+  const lotId = String(cfg.specimen_lot_id || '').trim() || 'Unassigned';
+  const quantity = Math.max(1, Number(cfg.cable_quantity) || 1);
+  const loads = [];
+  for (const [programIndex, row] of calibrationRows.entries()) {
+    const matches = (row.results || []).filter(result => result.lotIndex === lotIndex && result.lotId === lotId);
+    const result = matches[matches.length - 1];
+    if (!result || result.status !== 'Target reached') return null;
+    let singleLoadN = result.singleLoadN;
+    if (!Number.isFinite(singleLoadN) && Number.isFinite(result.actualLoad)) {
+      const totalLoadN = cfg.load_unit === 'kN' ? result.actualLoad * 1000 : result.actualLoad;
+      singleLoadN = totalLoadN / quantity;
+    }
+    if (!Number.isFinite(singleLoadN)) return null;
+    loads.push({programNumber:programIndex + 1, singleLoadN});
+  }
+  return loads.length ? loads : null;
+}
+
+function clearCurrentLotResults() {
+  if (activeCalibrationRun || calibrationLotFlow) {
+    notice('Stop the active LOT calibration before clearing its results', true);
+    return;
+  }
+  const lotId = String(config?.specimen_lot_id || '').trim() || 'Unassigned';
+  const resultCount = calibrationRows.reduce((count, row) => count + (row.results || []).filter(result => result.lotIndex > 0 && result.lotId === lotId).length, 0);
+  if (!resultCount) {
+    notice(`No saved LOT calibration results for ${lotId}`);
+    return;
+  }
+  if (!window.confirm(`Clear ${resultCount} saved program result${resultCount === 1 ? '' : 's'} for LOT ID ${lotId}? The next calibration run will start at LOT 1.`)) return;
+
+  for (const row of calibrationRows) {
+    const previousLength = (row.results || []).length;
+    row.results = (row.results || []).filter(result => !(result.lotIndex > 0 && result.lotId === lotId));
+    if (row.results.length !== previousLength) {
+      const latest = row.results[row.results.length - 1];
+      row.elapsed = Number.isFinite(latest?.elapsed) ? latest.elapsed : null;
+      row.actualLoad = Number.isFinite(latest?.actualLoad) ? latest.actualLoad : null;
+      row.result = latest?.status || '';
+    }
+  }
+  for (let i = completedCalibrationCurves.length - 1; i >= 0; i -= 1) {
+    const curve = completedCalibrationCurves[i];
+    if (curve.lotIndex > 0 && curve.lotId === lotId) completedCalibrationCurves.splice(i, 1);
+  }
+  saveCalibrationRows();
+  renderCalibrationRows();
+  renderCalibrationResults();
+  if (state) renderCharts(state);
+  if (config) renderLotRows(config, state?.values);
+  notice(`Cleared saved calibration results for LOT ID ${lotId}`);
+}
+
 function updateCalibrationUi() {
   const running = !!activeCalibrationRun;
   const unit = config?.load_unit || 'N';
   $('calibration-target-heading').textContent = `Target load (${unit})`;
   $('calibration-load-heading').textContent = `Reached load (${unit})`;
-  $('calibration-lot-start-btn').textContent = 'Run LOT Calibration';
+  $('calibration-lot-start-btn').querySelector('span').textContent = 'Run LOT Calibration';
   $('calibration-lot-start-btn').disabled = running || !!calibrationLotFlow;
   const calibrationActive = running || !!calibrationLotFlow;
   $('calibration-lot-stop-btn').hidden = !calibrationActive;
   $('calibration-lot-stop-btn').disabled = !calibrationActive;
+  $('clear-lot-results-btn').disabled = calibrationActive;
   $('calibration-add-row-btn').disabled = running || calibrationRows.length >= 50;
   $('calibration-save-btn').disabled = running;
   document.querySelectorAll('[data-cal-field]').forEach(input => { input.disabled = running; });
@@ -520,16 +731,22 @@ async function finishCalibrationRun(result, {completed = false} = {}) {
   if (!run || run.phase === 'stopping') return;
   run.phase = 'stopping'; run.cancelled = true;
   updateCalibrationUi();
-  const stopResult = await post('/api/command', {name:'halt', channel:jogChannel});
+  let stopResult;
+  try {
+    stopResult = await post('/api/command', {name:'halt', channel:jogChannel});
+  } catch (error) {
+    stopResult = {ok:false, message:error.message || 'request failed'};
+  }
   const row = calibrationRows.find(item => item.id === run.rowId);
   const actualLoad = currentCalibrationLoad();
+  const singleLoadN = currentCalibrationSingleLoadN();
   const elapsed = run.startedAt ? Math.max(0, ((run.reachedAt || Date.now()) - run.startedAt) / 1000) : null;
   if (row) {
     if (elapsed !== null) row.elapsed = elapsed;
     if (actualLoad !== null) row.actualLoad = actualLoad;
     row.result = completed && stopResult.ok ? 'Target reached' : result;
     row.results = Array.isArray(row.results) ? row.results : [];
-    row.results.push({lotIndex:run.lotIndex || 0, lotId:run.lotId, lotQuantity:run.lotQuantity || 0, target:run.target, elapsed, actualLoad, status:row.result, timestamp:new Date().toISOString()});
+    row.results.push({lotIndex:run.lotIndex || 0, lotId:run.lotId, lotQuantity:run.lotQuantity || 0, target:run.target, elapsed, actualLoad, singleLoadN, status:row.result, timestamp:new Date().toISOString()});
     saveCalibrationRows();
     const time = $(`cal-time-${row.id}`); if (time && row.elapsed !== null) time.textContent = row.elapsed.toFixed(2);
     const load = $(`cal-load-${row.id}`); if (load && row.actualLoad !== null) load.textContent = row.actualLoad.toFixed(3);
@@ -541,11 +758,13 @@ async function finishCalibrationRun(result, {completed = false} = {}) {
   }
   activeCalibrationCurve = null;
   renderCalibrationResults();
+  if (config) renderLotRows(config, state?.values);
   activeCalibrationRun = null;
   if (state) renderCharts(state);
   $('calibration-status').textContent = completed
     ? stopResult.ok ? 'Target reached; load and elapsed time saved.' : `Target reached, but stop command failed: ${stopResult.message}`
     : stopResult.ok ? result : `${result}; stop command failed: ${stopResult.message}`;
+  if (!stopResult.ok) notice(`Calibration stop failed: ${stopResult.message}`, true);
   updateCalibrationUi();
   if (run.managed && calibrationLotFlow) {
     if (completed && stopResult.ok) {
@@ -932,8 +1151,11 @@ function renderSummary(cfg) {
 
 function renderLotRows(cfg, values) {
   const body = $('lot-rows-body');
+  if (body.contains(document.activeElement)) return;
+  const expandedForces = new Set([...body.querySelectorAll('.lot-force-details[open]')].map(details => details.dataset.lotIndex));
   const quantity = Number.isFinite(cfg.lot_quantity) ? Math.max(0, Math.min(50, cfg.lot_quantity)) : 0;
-  const diameter = Number.isFinite(cfg.out_diameter_mm) ? fmt(cfg.out_diameter_mm, 2) : '\u2014';
+  const defaultDiameter = Number.isFinite(cfg.out_diameter_mm) ? cfg.out_diameter_mm : null;
+  const lotDiameters = Array.isArray(cfg.lot_od_values) ? cfg.lot_od_values : [];
   const force = Number.isFinite(cfg.load_capacity_kn) ? fmt(cfg.load_capacity_kn * 1000, 0) : '\u2014';
   const strain = Number.isFinite(cfg.analog_strain_percent) ? fmt(cfg.analog_strain_percent, 1) : '\u2014';
   const longExtension = values && Number.isFinite(values.BEXT) ? fmt(values.BEXT, 2) : '\u2014';
@@ -944,14 +1166,50 @@ function renderLotRows(cfg, values) {
     const row = document.createElement('tr');
     if (i >= quantity) row.className = 'inactive';
     const number = row.insertCell();
+    const lotId = row.insertCell();
     const od = row.insertCell();
     const maximumForce = row.insertCell();
     const maximumStrain = row.insertCell();
     const extension = row.insertCell();
     if (i < quantity) {
       number.textContent = String(i + 1);
-      od.textContent = diameter;
-      maximumForce.textContent = force;
+      lotId.textContent = cfg.specimen_lot_id || '\u2014';
+      lotId.title = lotId.textContent;
+      lotId.className = 'lot-id-cell';
+      const diameter = Number.isFinite(lotDiameters[i]) ? lotDiameters[i] : defaultDiameter;
+      const odInput = document.createElement('input');
+      odInput.type = 'number';
+      odInput.min = '0';
+      odInput.max = '1000000';
+      odInput.step = 'any';
+      odInput.required = true;
+      odInput.className = 'lot-od-input';
+      odInput.value = diameter === null ? '' : String(diameter);
+      odInput.dataset.lotOdIndex = String(i);
+      odInput.setAttribute('aria-label', `LOT ${i + 1} outer diameter in millimeters`);
+      odInput.title = 'Edit outer diameter (mm)';
+      od.append(odInput);
+      const programLoads = completedLotProgramLoads(i + 1, cfg);
+      if (programLoads) {
+        const maximumSingleLoad = Math.max(...programLoads.map(item => item.singleLoadN));
+        const details = document.createElement('details');
+        details.className = 'lot-force-details';
+        details.dataset.lotIndex = String(i + 1);
+        details.open = expandedForces.has(String(i + 1));
+        const summary = document.createElement('summary');
+        summary.textContent = fmt(maximumSingleLoad, 0);
+        summary.title = 'Click to view each program single cable load';
+        details.append(summary);
+        const list = document.createElement('ul');
+        list.className = 'lot-force-programs';
+        for (const item of programLoads) {
+          const entry = document.createElement('li');
+          entry.textContent = `Program ${item.programNumber}: ${fmt(item.singleLoadN, 3)} N`;
+          list.append(entry);
+        }
+        details.append(list);
+        maximumForce.append(details);
+      } else maximumForce.textContent = force;
       maximumStrain.textContent = strain;
       extension.textContent = longExtension;
       shown += 1;
@@ -967,66 +1225,73 @@ function channelLabel(key) {
   return found ? found[1] : key;
 }
 
-function chartAxisLabel(key) {
-  const units = {displacement:'mm', long_extension:'mm', extension:'mm', load:'N', single_cable:'N', strain:'%', time:'sec'};
+function chartAxisLabel(key, cfg = null) {
+  const units = {displacement:'mm', long_extension:'mm', extension:'mm', load:'N', single_cable:cfg?.load_unit || 'N', strain:'%', time:'sec'};
   const label = channelLabel(key);
   return units[key] ? `${label} (${units[key]})` : label;
 }
 
-function rangeText(min, max) {
-  const hasMin = min !== '' && min != null;
-  const hasMax = max !== '' && max != null;
-  if (!hasMin && !hasMax) return 'auto';
-  if (!hasMin) return `max ${max}`;
-  if (!hasMax) return `min ${min}`;
-  return `${min}–${max}`;
-}
-
-function chartAxisText(prefix, channel, min, max, step) {
-  const scale = step !== '' && step != null ? `step ${step}` : 'auto step';
-  return `${prefix} ${chartAxisLabel(channel)} · ${rangeText(min, max)} · ${scale}`;
-}
-
-function updateChartHeadings(singleYKey, overlayYKey, overlayKeys = [overlayYKey]) {
+function updateChartHeadings(singleYKey, overlayYKey, xKey, cfg) {
   const cc = chartConfig;
   $('overlay-chart-title').textContent = (cc.overlayChartId || '').trim() || 'Overlay Curve';
   $('single-chart-title').textContent = (cc.singleChartId || '').trim() || 'Test Curve';
-  $('overlay-axis-info').textContent = `${chartAxisText('X', cc.xAxisChannel, cc.xMin, cc.xMax, cc.xStep)} · ${chartAxisText('Y', overlayYKey, cc.yMin, cc.yMax, cc.yStep)}`;
-  $('single-axis-info').textContent = `${chartAxisText('X', cc.xAxisChannel, cc.xMin, cc.xMax, cc.xStep)} · ${chartAxisText('Y', singleYKey, cc.yMin, cc.yMax, cc.yStep)}`;
-  $('overlay-chart').setAttribute('aria-label', `${chartAxisLabel(overlayYKey)} versus ${chartAxisLabel(cc.xAxisChannel)} chart`);
-  $('single-chart').setAttribute('aria-label', `${chartAxisLabel(singleYKey)} versus ${chartAxisLabel(cc.xAxisChannel)} chart`);
+  $('overlay-chart').setAttribute('aria-label', `${chartAxisLabel(overlayYKey, cfg)} versus ${chartAxisLabel(xKey, cfg)} chart`);
+  $('single-chart').setAttribute('aria-label', `${chartAxisLabel(singleYKey, cfg)} versus ${chartAxisLabel(xKey, cfg)} chart`);
 }
 
-function chartSeriesValue(values, cfg, key, index) {
+function chartSeriesValue(values, cfg, key, index, elapsed = null) {
   const m = metrics(values, cfg);
   if (key === 'displacement') return values.DISP;
   if (key === 'long_extension') return values.BEXT;
   if (key === 'load') return m.loadN;
-  if (key === 'single_cable') return Number.isFinite(m.loadN) && cfg.cable_quantity > 0 ? m.loadN / cfg.cable_quantity : null;
+  if (key === 'single_cable') return m.single;
   if (key === 'extension') return values.EXT1;
   if (key === 'output') return values.OUTPUT;
   if (key === 'strain') return m.strain;
-  if (key === 'time') return Number.isFinite(values.SUBTIME) ? values.SUBTIME : index * 0.2;
+  if (key === 'time') return Number.isFinite(elapsed) ? elapsed : Number.isFinite(values.SUBTIME) ? values.SUBTIME : index * 0.2;
   return null;
 }
 
-function calibrationGraphPoints(curve, cfg, yChannel = 'load') {
+function calibrationGraphPoints(curve, cfg, xChannel = 'time', yChannel = 'single_cable') {
+  if (Array.isArray(curve.points)) {
+    const points = curve.points.filter(point => Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1]));
+    if (xChannel === 'time' && ['single_cable','load'].includes(yChannel)) return points;
+    if (xChannel === 'single_cable' && yChannel === 'time') return points.map(([x, y]) => [y, x]);
+    return [];
+  }
   const origin = Date.parse(curve.samples[0]?.timestamp);
   return curve.samples.map((sample, index) => {
     const timestamp = Date.parse(sample.timestamp);
     const elapsed = Number.isFinite(timestamp) && Number.isFinite(origin) ? (timestamp - origin) / 1000 : index * 0.2;
-    const values = metrics(sample.values, cfg);
-    const load = yChannel === 'single_cable' ? values.single : values.loadShown;
-    return [elapsed, load];
-  }).filter(([time, load]) => Number.isFinite(time) && Number.isFinite(load));
+    const x = chartSeriesValue(sample.values, cfg, xChannel, index, elapsed);
+    const y = chartSeriesValue(sample.values, cfg, yChannel, index, elapsed);
+    return [x, y];
+  }).filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
 }
 
 function clearOverlayGraphs() {
-  if (!completedCalibrationCurves.length) return;
+  if (!completedCalibrationCurves.length && !loadedDataCurve) return;
   completedCalibrationCurves.length = 0;
+  loadedDataCurve = null;
   reportOverlaySeries = [];
   renderCharts(state || {history:[], config:config || {}});
   notice('Overlay graphs cleared');
+}
+
+function overlayCurveSources() {
+  return [...completedCalibrationCurves, ...(loadedDataCurve?.curves || [])];
+}
+
+function updateOverlayVisibilityButtons() {
+  const curves = overlayCurveSources();
+  const selected = curves.filter(curve => curve.visible !== false).length;
+  $('overlay-select-all-btn').disabled = curves.length === 0 || selected === curves.length;
+  $('overlay-deselect-all-btn').disabled = selected === 0;
+}
+
+function setAllOverlayCurvesVisible(visible) {
+  for (const curve of overlayCurveSources()) curve.visible = visible;
+  renderCharts(state || {history:[], config:config || {}});
 }
 
 function drawChart(canvas, points, xLabel, yLabel, color, fixedX = null, fixedY = null, xStep = '', yStep = '', seriesList = null) {
@@ -1181,45 +1446,68 @@ function renderCharts(snapshot) {
   const cc = chartConfig;
   const yRange = [cc.yMin, cc.yMax];
   const xRange = [cc.xMin, cc.xMax];
-  const singleYKey = 'single_cable';
-  const overlayYKey = 'single_cable';
-  const xKey = 'time';
+  const xKey = allowedAxisChannels.has(cc.xAxisChannel) ? cc.xAxisChannel : defaultChartConfig.xAxisChannel;
+  const singleYKey = allowedAxisChannels.has(cc.yAxisChannel) ? cc.yAxisChannel : defaultChartConfig.yAxisChannel;
+  const overlayYKey = singleYKey;
 
   const runColors = ['#0b9eb0', '#ed793e', '#7254c7', '#168042', '#d64e7b', '#2056b7'];
-  const completedSeries = completedCalibrationCurves.map((curve, index) => ({
-    key:curve.lotIndex ? `${curve.lotId || 'LOT ID'} · LOT ${curve.lotIndex}` : `Program ${curve.programNumber}`,
-    color:runColors[index % runColors.length],
-    points:calibrationGraphPoints(curve, snapshot.config, 'single_cable'),
-  }));
+  const completedSeries = completedCalibrationCurves.map((curve, index) => {
+    const points = calibrationGraphPoints(curve, snapshot.config, xKey, overlayYKey);
+    return {
+      key:curve.lotIndex ? `${curve.lotId || 'LOT ID'} · LOT ${curve.lotIndex}` : `Program ${curve.programNumber}`,
+      color:runColors[index % runColors.length],
+      source:curve,
+      visible:curve.visible !== false,
+      points:curve.visible === false ? [] : points,
+    };
+  });
+  for (const curve of loadedDataCurve?.curves || []) {
+    const points = calibrationGraphPoints(curve, snapshot.config, xKey, overlayYKey);
+    completedSeries.push({
+      key:`${loadedDataCurve.key} · ${curve.key}`,
+      color:runColors[completedSeries.length % runColors.length],
+      source:curve,
+      visible:curve.visible !== false,
+      points:curve.visible === false ? [] : points,
+    });
+  }
   const overlaySeries = completedSeries;
-  $('overlay-clear-btn').disabled = completedCalibrationCurves.length === 0;
-  reportOverlaySeries = overlaySeries.map(item => ({key:item.key, color:item.color, points:item.points.map(([x, y]) => [x, y])}));
-  const currentCurve = activeLotCurve || activeCalibrationCurve;
-  const currentCurvePoints = currentCurve ? calibrationGraphPoints(currentCurve, snapshot.config, 'single_cable') : [];
-  const singleLoadLabel = `Single cable load (${snapshot.config?.load_unit || 'N'})`;
+  $('overlay-clear-btn').disabled = completedCalibrationCurves.length === 0 && !loadedDataCurve;
+  updateOverlayVisibilityButtons();
+  reportOverlaySeries = overlaySeries.filter(item => item.visible).map(item => ({key:item.key, color:item.color, points:item.points.map(([x, y]) => [x, y])}));
+  const currentCurve = loadedDataCurve || activeLotCurve || activeCalibrationCurve;
+  const currentCurvePoints = currentCurve ? calibrationGraphPoints(currentCurve, snapshot.config, xKey, singleYKey) : [];
+  const xLabel = chartAxisLabel(xKey, snapshot.config);
+  const overlayYLabel = chartAxisLabel(overlayYKey, snapshot.config);
+  const singleYLabel = chartAxisLabel(singleYKey, snapshot.config);
   drawChart($('overlay-chart'), overlaySeries.flatMap(item => item.points),
-    chartAxisLabel(xKey), singleLoadLabel, '#0b9eb0',
+    xLabel, overlayYLabel, '#0b9eb0',
     xRange, yRange, cc.xStep, cc.yStep, overlaySeries);
   const legend = $('overlay-legend');
   legend.replaceChildren();
   for (const item of overlaySeries) {
-    const label = document.createElement('span');
+    const label = document.createElement('label');
+    label.className = 'chart-legend-item';
+    if (!item.visible) label.classList.add('is-hidden');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'chart-legend-checkbox';
+    checkbox.checked = item.visible;
+    checkbox.setAttribute('aria-label', `Show ${item.key} in overlay chart`);
+    checkbox.addEventListener('change', () => {
+      item.source.visible = checkbox.checked;
+      renderCharts(state || {history:[], config:config || {}});
+    });
     const swatch = document.createElement('i'); swatch.style.backgroundColor = item.color;
-    label.append(swatch, document.createTextNode(item.key));
+    label.append(checkbox, swatch, document.createTextNode(item.key));
     legend.append(label);
   }
 
   drawChart($('single-chart'), currentCurvePoints,
-    chartAxisLabel(xKey), singleLoadLabel, '#ed793e', xRange, yRange, cc.xStep, cc.yStep);
-  updateChartHeadings(singleYKey, overlayYKey);
+    xLabel, singleYLabel, '#ed793e', xRange, yRange, cc.xStep, cc.yStep);
+  updateChartHeadings(singleYKey, overlayYKey, xKey, snapshot.config);
   const singleTitle = (cc.singleChartId || '').trim() || 'Test Curve';
   $('single-chart-title').textContent = currentCurve?.lotId ? `${singleTitle} · ${currentCurve.lotId}` : singleTitle;
-  const xInfo = `X Time (sec) · ${rangeText(cc.xMin, cc.xMax)} · ${cc.xStep ? `step ${cc.xStep}` : 'auto step'}`;
-  const yInfo = `Y ${singleLoadLabel} · ${rangeText(cc.yMin, cc.yMax)} · ${cc.yStep ? `step ${cc.yStep}` : 'auto step'}`;
-  $('overlay-axis-info').textContent = `${xInfo} · ${yInfo}`;
-  $('single-axis-info').textContent = `${xInfo} · Y ${singleLoadLabel} · ${rangeText(cc.yMin, cc.yMax)} · ${cc.yStep ? `step ${cc.yStep}` : 'auto step'}`;
-  $('overlay-chart').setAttribute('aria-label', 'Calibration single-cable load versus elapsed time overlay chart');
-  $('single-chart').setAttribute('aria-label', 'Current single-cable load versus elapsed time chart');
 }
 
 function render(snapshot) {
@@ -1573,7 +1861,65 @@ document.addEventListener('DOMContentLoaded', () => {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen();
   });
+  const fileMenu = $('file-menu');
+  $('open-data-btn').addEventListener('click', () => {
+    fileMenu.open = false;
+    $('open-data-input').click();
+  });
+  $('open-data-input').addEventListener('change', event => {
+    const file = event.currentTarget.files?.[0];
+    if (file) openTestData(file);
+    event.currentTarget.value = '';
+  });
+  $('save-data-btn').addEventListener('click', () => {
+    fileMenu.open = false;
+    saveTestData();
+  });
+  $('print-chart-btn').addEventListener('click', async () => {
+    fileMenu.open = false;
+    const saved = await downloadExcelReport({preventDefault(){}, currentTarget:{download:'tensiopilot_overlay_chart.xlsx'}});
+    if (saved) notice('Overlay chart and its data downloaded as an Excel workbook');
+  });
+  $('open-method-btn').addEventListener('click', () => {
+    fileMenu.open = false;
+    $('open-method-input').click();
+  });
+  $('open-method-input').addEventListener('change', event => {
+    const file = event.currentTarget.files?.[0];
+    if (file) openTestMethod(file);
+    event.currentTarget.value = '';
+  });
+  $('save-method-btn').addEventListener('click', () => {
+    fileMenu.open = false;
+    saveTestMethod();
+  });
+  document.addEventListener('click', event => {
+    if (fileMenu.open && !fileMenu.contains(event.target)) fileMenu.open = false;
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && fileMenu.open) fileMenu.open = false;
+  });
   $('lot-filter').addEventListener('input', () => renderLotRows(config || {}, state && state.values));
+  $('clear-lot-results-btn').addEventListener('click', clearCurrentLotResults);
+  $('lot-rows-body').addEventListener('change', async event => {
+    const input = event.target.closest('[data-lot-od-index]');
+    if (!input) return;
+    const value = Number(input.value);
+    if (!input.value.trim() || !Number.isFinite(value) || value < 0 || value > 1000000) {
+      notice('Enter an outer diameter between 0 and 1,000,000 mm', true);
+      input.value = Number.isFinite(config?.lot_od_values?.[Number(input.dataset.lotOdIndex)])
+        ? String(config.lot_od_values[Number(input.dataset.lotOdIndex)])
+        : String(config?.out_diameter_mm ?? 0);
+      return;
+    }
+    const diameters = Array.from({length:50}, (_, index) => {
+      const saved = config?.lot_od_values?.[index];
+      return Number.isFinite(saved) ? saved : Number(config?.out_diameter_mm) || 0;
+    });
+    diameters[Number(input.dataset.lotOdIndex)] = value;
+    const result = await post('/api/config', {...config, lot_od_values:diameters});
+    if (!result.ok) renderLotRows(config || {}, state && state.values);
+  });
   $('donut-btn').addEventListener('click', () => $('donut-dialog').showModal());
   $('connect-btn').addEventListener('click', () => {
     const intent = readConnectionIntent(); intent.plc = true; saveConnectionIntent(intent);
@@ -1684,7 +2030,6 @@ document.addEventListener('DOMContentLoaded', () => {
     saveCalibrationRows();
     notice('Control Setup saved');
   });
-  $('calibration-dialog').addEventListener('cancel', event => { if (activeCalibrationRun) event.preventDefault(); });
   $('calibration-disp-zero-btn').addEventListener('click', () => zeroMetric('m-disp', 'DISP'));
   $('calibration-bext-zero-btn').addEventListener('click', () => zeroMetric('m-bext', 'BEXT'));
   $('calibration-load-zero-btn').addEventListener('click', () => zeroMetric('m-load', (config && config.load_channel) || 'LOAD1'));
@@ -1699,6 +2044,8 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('chart-btn').addEventListener('click', openChart);
   $('overlay-clear-btn').addEventListener('click', clearOverlayGraphs);
+  $('overlay-select-all-btn').addEventListener('click', () => setAllOverlayCurvesVisible(true));
+  $('overlay-deselect-all-btn').addEventListener('click', () => setAllOverlayCurvesVisible(false));
   $('report-btn').addEventListener('click', openReport);
   $('main-download-excel-btn').addEventListener('click', downloadExcelReport);
   $('report-download')?.addEventListener('click', downloadExcelReport);
