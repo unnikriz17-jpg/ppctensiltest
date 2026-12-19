@@ -8,16 +8,45 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css">
-  <script src="/app.js?v=chart-header-clean" defer></script>
+  <link rel="stylesheet" href="/style.css?v=clean-main-6">
+  <script src="/app.js?v=jog-speed-guard-1" defer></script>
 </head>
 <body>
   <div class="shell">
     <header class="topbar">
       <div class="identity"><div class="mark" aria-hidden="true"><svg viewBox="0 0 100 100" focusable="false"><defs><linearGradient id="header-logo-fill" x1="12" y1="8" x2="90" y2="94" gradientUnits="userSpaceOnUse"><stop stop-color="#b2ebf2"/><stop offset=".48" stop-color="#35d1c8"/><stop offset="1" stop-color="#77a7ff"/></linearGradient></defs><path d="M50 5.5 89 28v44L50 94.5 11 72V28z" fill="url(#header-logo-fill)"/><path d="M23 64.5h15.5a7 7 0 0 0 6.3-4l10.4-21a7 7 0 0 1 6.3-4H77" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/><path d="M24 73h52" fill="none" stroke="#d7fffa" stroke-opacity=".75" stroke-width="2" stroke-linecap="round"/><circle cx="23" cy="64.5" r="5" fill="#fff"/><circle cx="77" cy="35.5" r="5" fill="#fff"/></svg></div><div><strong>TensioPilot</strong><span>Optical cable tension &amp; compression</span></div></div>
       <div class="topbar-tools"><span id="live-clock" class="live-clock" data-icon="clock"><span>--:--:--</span></span><button id="theme-btn" class="icon-btn" data-icon="moon" data-icon-only title="Toggle dark mode"></button><button id="logout-btn" class="icon-btn logout-btn" data-icon="logout" data-icon-only title="Sign out" aria-label="Sign out"></button></div>
-      <div class="connection"><span id="status-dot" class="dot"></span><span id="status-text">Disconnected</span><small id="version-text">PLC · not connected</small><small id="measurement-status">Measurements · disconnected</small></div>
+      <div class="connection"><span id="status-dot" class="dot"></span><span id="status-text">Disconnected</span><small id="version-text">PLC · not connected</small><small id="measurement-status" hidden></small><small id="sos-indicator" hidden>SOS · 40003.13 LOW</small></div>
     </header>
+    <div id="plc-alerts" hidden>
+      <aside id="sos-alert" class="plc-alert" role="alert" aria-labelledby="sos-title" hidden>
+        <div class="plc-alert-symbol" aria-hidden="true">!</div>
+        <div class="plc-alert-copy">
+          <small>EMERGENCY BUTTON · 40003.13</small>
+          <h2 id="sos-title">SOS · Release the emergency button</h2>
+          <p id="sos-status">Servo controls are unavailable while PLC emergency input 40003.13 is low.</p>
+        </div>
+        <span class="plc-alert-dot" aria-hidden="true"></span>
+      </aside>
+      <aside id="forward-limit-alert" class="plc-alert plc-alert-limit" role="alert" aria-labelledby="forward-limit-title" hidden>
+        <div class="plc-alert-symbol" aria-hidden="true">→</div>
+        <div class="plc-alert-copy">
+          <small>FORWARD LIMIT · 40003.14</small>
+          <h2 id="forward-limit-title">SOS · Forward limit reached</h2>
+          <p id="forward-limit-status">The PLC forward limit input is high.</p>
+        </div>
+        <span class="plc-alert-dot" aria-hidden="true"></span>
+      </aside>
+      <aside id="reverse-limit-alert" class="plc-alert plc-alert-limit" role="alert" aria-labelledby="reverse-limit-title" hidden>
+        <div class="plc-alert-symbol" aria-hidden="true">←</div>
+        <div class="plc-alert-copy">
+          <small>REVERSE LIMIT · 40003.15</small>
+          <h2 id="reverse-limit-title">SOS · Reverse limit reached</h2>
+          <p id="reverse-limit-status">The PLC reverse limit input is high.</p>
+        </div>
+        <span class="plc-alert-dot" aria-hidden="true"></span>
+      </aside>
+    </div>
 
     <input id="open-data-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <input id="open-method-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
@@ -39,6 +68,7 @@
       <div class="divider"></div>
       <button id="specimen-btn" class="tool" data-icon="clipboard"><span>Specimen</span></button>
       <button id="calibration-btn" class="tool" data-icon="scale"><span>Control Setup</span></button>
+      <button id="cells-open" class="tool" data-icon="sliders" type="button"><span>Load Cells</span></button>
       <button id="calibration-lot-start-btn" class="tool primary" type="button" data-icon="play"><span>Run LOT Calibration</span></button>
       <button id="calibration-lot-stop-btn" class="tool" type="button" data-icon="stop" hidden disabled><span>Stop LOT Calibration</span></button>
       <button id="system-btn" class="tool" data-icon="settings"><span>System</span></button>
@@ -49,7 +79,7 @@
       <a class="tool link-tool" href="/manual.html" data-icon="book"><span>DEBUG</span></a>
       <button id="donut-btn" class="tool" data-icon="clipboard"><span>Donut</span></button>
       <button id="fullscreen-btn" class="tool" data-icon="expand"><span>Fullscreen</span></button>
-      <span class="toolbar-note">Local controller page · Modbus TCP</span>
+      <span class="toolbar-note" hidden></span>
     </nav>
 
     <div id="notice" class="notice" role="status" hidden data-icon="bell"><span id="notice-text"></span></div>
@@ -57,11 +87,11 @@
     <div class="content-grid">
       <main>
         <section class="metrics" aria-label="Live measurements">
-          <article class="metric"><span>Displacement</span><button id="disp-zero-btn" class="zero-btn" type="button" title="Zero displacement">0</button><strong id="m-disp">—</strong><em>mm</em><small id="peak-disp" class="peak">Peak —</small></article>
-          <article class="metric"><span>Long extension</span><button id="bext-zero-btn" class="zero-btn" type="button" title="Zero long extension">0</button><strong id="m-bext">—</strong><em>mm</em><small id="peak-bext" class="peak">Peak —</small></article>
-          <article class="metric"><span>Load</span><button id="load-zero-btn" class="zero-btn" type="button" title="Zero load">0</button><strong id="m-load">—</strong><em id="load-unit">N</em><small id="peak-load" class="peak">Peak —</small></article>
+          <article class="metric"><span>Displacement</span><button id="disp-zero-btn" class="zero-btn" type="button" title="Tare displacement via PLC 40003.0">0</button><strong id="m-disp">—</strong><em>mm</em><small id="peak-disp" class="peak">Peak —</small></article>
+          <article class="metric"><span>Long extension</span><button id="bext-zero-btn" class="zero-btn" type="button" title="Tare long extension via PLC 40003.0">0</button><strong id="m-bext">—</strong><em>mm</em><small id="peak-bext" class="peak">Peak —</small></article>
+          <article class="metric"><span>Load</span><button id="load-zero-btn" class="zero-btn" type="button" title="Tare load via PLC 40003.0">0</button><strong id="m-load">—</strong><em id="load-unit">N</em><small id="peak-load" class="peak">Peak —</small></article>
           <article class="metric"><span>Single cable load</span><strong id="m-single">—</strong><em id="single-unit">N</em><small class="peak">Per cable</small></article>
-          <article class="metric"><span>Strain</span><button id="strain-zero-btn" class="zero-btn" type="button" title="Zero strain">0</button><strong id="m-strain">—</strong><em>%</em><small id="peak-strain" class="peak">Peak —</small></article>
+          <article class="metric"><span>Strain</span><button id="strain-zero-btn" class="zero-btn" type="button" title="Tare strain source via PLC 40003.0">0</button><strong id="m-strain">—</strong><em>%</em><small id="peak-strain" class="peak">Peak —</small></article>
           <article class="metric"><span>Test time</span><strong id="m-time">—</strong><em>sec</em><small class="peak">Live</small></article>
         </section>
 
@@ -77,16 +107,16 @@
       </main>
 
       <aside class="control-rail" aria-label="Controller commands">
-        <div class="rail-heading"><small>MANUAL CONTROL</small><h2>Machine</h2><p>Controller commands are sent only when you press a button.</p></div>
+        <div class="rail-heading"><small>MANUAL CONTROL</small></div>
         <button id="halt-btn" title="Modbus 40003: clear bits 9 and 10" class="action stop" data-icon="stop" hidden><span>STOP / Hold</span></button>
-        <div class="link-actions"><button id="online-btn" class="action" data-icon="link"><span>Online</span></button><button id="offline-btn" class="action" data-icon="unlink" disabled><span>Offline</span></button></div><span id="controller-link-indicator" class="status-pill">Controller: Offline</span><span id="modbus-data" class="status-pill">Velocity: —</span>
+        <div class="link-actions" hidden><button id="online-btn" class="action" data-icon="link"><span>Online</span></button><button id="offline-btn" class="action" data-icon="unlink" disabled><span>Offline</span></button></div><span id="controller-link-indicator" class="status-pill" hidden></span><span id="modbus-data" class="status-pill" hidden></span>
         <div class="rail-divider"></div>
         <div class="servo-state"><span>Servo power</span><strong id="servo-status">Unknown</strong></div>
         <div class="power-actions">
           <button id="servo-on-btn" title="Power up servo through COM1" class="action power-up" data-icon="power"><span>Power UP</span><small>Servo ON</small></button>
           <button id="servo-off-btn" title="Power down servo through COM1" class="action power-down" data-icon="power-off"><span>Power DOWN</span><small>Servo OFF</small></button>
         </div>
-        <button id="test-toggle-btn" title="Toggle servo enable through Modbus 40003 bit 8" class="action" data-icon="power"><span>Test ON</span><small>Servo enable</small></button>
+        <button id="test-toggle-btn" title="Toggle servo enable through Modbus 40003 bit 8" class="action" data-icon="power" hidden><span>Test ON</span><small>Servo enable</small></button>
         <div class="motion-actions">
           <button id="jog-forward-btn" title="Modbus 40003: set bit 9, clear bit 10" class="action" data-icon="arrow-up"><span>Forward</span></button>
           <button id="jog-backward-btn" title="Modbus 40003: set bit 10, clear bit 9" class="action" data-icon="arrow-down"><span>Backward</span></button>
@@ -94,18 +124,18 @@
         </div>
         <div class="rail-divider"></div>
         <label class="small-label" for="tare-channel">Tare channel</label>
-        <select id="tare-channel"><option>DISP</option><option>BEXT</option><option>LOAD1</option><option>EXT1</option><option>LOAD2</option><option>EXT2</option><option>EXT3</option><option>LOAD3</option></select>
-        <button id="tare-btn" class="action" data-icon="scale"><span>Set tare</span></button>
+        <select id="tare-channel"><option value="LOAD1">Load</option><option value="DISP">Displacement</option><option value="BEXT">Long Extension</option><option value="STRAIN">Strain</option></select>
+        <button id="tare-btn" class="action" data-icon="scale" title="Pulse PLC 40003.0 and tare the selected measurement channel"><span>Set tare</span></button>
         <div class="speed-box">
           <span class="small-label">Speed Setup</span>
-          <label class="small-label" for="jog-channel">Control channel</label>
-          <select id="jog-channel"><option>DISP</option><option>LOAD1</option><option>LOAD2</option><option>LOAD3</option></select>
-          <label class="small-label" for="jog-speed">Speed (mm/sec) · 40001–40002 REAL</label>
+          <label class="small-label" for="jog-channel" hidden>Control channel</label>
+          <select id="jog-channel" hidden><option>DISP</option><option>LOAD1</option><option>LOAD2</option><option>LOAD3</option></select>
+          <label class="small-label" for="jog-speed">Speed (mm/sec)</label>
           <div class="speed-row">
             <input id="jog-speed" class="rail-input" type="number" min="0.001" step="any" value="10">
-            <button id="jog-ok-btn" title="Write speed REAL to Modbus 40001–40002 and confirm readback" type="button" data-icon="check"><span>OK</span></button>
+            <button id="jog-ok-btn" title="Apply speed and confirm it was accepted" type="button" data-icon="check"><span>OK</span></button>
           </div>
-          <small id="speed-status">Applied: DISP · 10 units/s</small>
+          <small id="speed-status">Applied: 10 mm/sec</small>
         </div>
         <div class="rail-divider"></div>
       </aside>
@@ -122,7 +152,9 @@
         <label>Specimen shape<select name="specimen_shape"><option>bar(Cylindrical)</option><option>Tube</option><option>plate(Rectangular)</option><option>others(Area)</option></select></label>
         <label>Quantity of LOT<input name="lot_quantity" type="number" min="1" max="1000" required></label>
         <label>Out OD Diameter (mm)<input name="out_diameter_mm" type="number" min="0" step="any"></label>
-        <label>Load channel<select name="load_channel"><option value="LOAD1">LOAD1 — Stretching</option><option value="LOAD2">LOAD2 — Compression</option></select></label>
+        <label>Load source<select name="load_channel"><option value="LOAD1">PLC 40004 signed decimal</option></select></label>
+        <label>Load cell<select name="load_cell_capacity_kg"><option value="2000">Cell 1 — 2,000 kg</option><option value="250">Cell 2 — 250 kg</option><option value="50">Cell 3 — 50 kg</option></select></label>
+        <label>PLC load word order<select name="plc_load_word_order"><option value="high">ABCD (40004 first)</option><option value="low">CDAB (40005 first)</option></select></label>
         <label>Strain channel<select name="strain_channel"><option>DISP</option><option>BEXT</option><option>EXT1</option><option>EXT2</option><option>EXT3</option></select></label>
         <label>Cable quantity<input name="cable_quantity" type="number" min="1" max="1000" required></label>
         <label>Gauge length (mm)<input name="gauge_length_mm" type="number" min="0.001" step="any" required></label>
@@ -165,6 +197,128 @@
       <button id="donut-forward-btn" title="Modbus 40003: set bit 9, clear bit 10" class="action" data-icon="arrow-up"><span>Forward</span></button>
       <button id="donut-backward-btn" title="Modbus 40003: set bit 10, clear bit 9" class="action" data-icon="arrow-down"><span>Backward</span></button>
       <button id="donut-stop-btn" title="Modbus 40003: clear bits 9 and 10" class="action stop" data-icon="stop"><span>Stop</span></button>
+    </div>
+  </dialog>
+  <dialog id="cells-dialog" aria-labelledby="cells-title">
+    <div class="dialog-head">
+      <div><small>M02 · MANUAL CONNECTOR</small><h2 id="cells-title">Load cell calibration</h2></div>
+      <button type="button" class="close-dialog" data-icon="close" data-icon-only aria-label="Close"></button>
+    </div>
+    <div class="cells-demo">
+      <header class="cells-demo-head"><div><h2>Load cell calibration</h2><p>M02 · Live connector</p></div><span id="cells-demo-connection" class="cells-demo-status">PLC connected · M02 online</span></header>
+      <div class="cells-demo-cards" role="group" aria-label="Load cell selection">
+        <button type="button" class="selected" data-demo-cell="2000"><span>Cell 1 · 2,000 kg</span></button>
+        <button type="button" data-demo-cell="250"><span>Cell 2 · 250 kg</span></button>
+        <button type="button" data-demo-cell="50"><span>Cell 3 · 50 kg</span></button>
+      </div>
+      <ol class="cells-demo-steps"><li class="active">Capture force</li><li>Calculate coefficient</li><li>Save to channel</li><li>Verify calibration</li></ol>
+      <div class="cells-demo-panels">
+        <section class="cells-demo-panel"><h3>Live force from PLC</h3><div class="cells-demo-reading"><strong id="demo-live-force">1,800</strong><span>N</span></div><span class="cells-demo-stable">Stable</span><small>Updated just now</small><button type="button" id="demo-capture" class="primary">Capture reading</button></section>
+        <section class="cells-demo-panel"><h3>Calibration calculation</h3>
+          <label>Standard force (N)<input id="demo-standard" type="number" value="1962" step="any"><small>Entered by calibration team</small></label>
+          <label>Captured software force (N)<input id="demo-captured" type="number" value="1800" step="any"><small>Captured from live PLC reading</small></label>
+          <label>Old coefficient<input id="demo-old-coefficient" type="number" value="1.0000" step="any"></label>
+          <p class="cells-demo-equation" id="demo-equation">1962 ÷ 1800 × 1.0000 = 1.0900</p>
+          <div class="cells-demo-result">New coefficient <strong id="demo-new-coefficient">1.0900</strong></div>
+          <div class="cells-demo-actions"><button id="demo-calculate" class="secondary" type="button">Calculate</button><button id="demo-save" class="primary" type="button">Save coefficient for LOAD-1</button><button id="demo-verify" class="secondary" type="button">Verify with reference load</button></div>
+          <small id="demo-message" role="status"></small>
+        </section>
+      </div>
+      <table class="cells-demo-table"><thead><tr><th>Channel</th><th>Cell capacity</th><th>Range</th><th>Coefficient</th><th>Source</th></tr></thead><tbody>
+        <tr><td>LOAD-1</td><td>2,000 kg</td><td>19.613 kN</td><td><span id="demo-factor-LOAD1">1.0900</span> <button type="button" class="demo-clear" data-demo-clear="LOAD1">Clear</button></td><td>M02 via PLC</td></tr>
+        <tr><td>LOAD-2</td><td>250 kg</td><td>—</td><td><span id="demo-factor-LOAD2">—</span> <button type="button" class="demo-clear" data-demo-clear="LOAD2">Clear</button></td><td>—</td></tr>
+        <tr><td>LOAD-3</td><td>50 kg</td><td>—</td><td><span id="demo-factor-LOAD3">—</span> <button type="button" class="demo-clear" data-demo-clear="LOAD3">Clear</button></td><td>—</td></tr>
+      </tbody></table>
+      <aside class="cells-demo-note">Capture only when the reference force is steady. Standard force is entered manually.</aside>
+    </div>
+    <div class="cells-body" hidden>
+      <div id="cells-choices" aria-label="Load cell profiles" role="group">
+        <button type="button" data-kg="2000" aria-pressed="false">Cell 1<strong>2,000 kg</strong><small></small></button>
+        <button type="button" data-kg="250" aria-pressed="false">Cell 2<strong>250 kg</strong><small></small></button>
+        <button type="button" data-kg="50" aria-pressed="false">Cell 3<strong>50 kg</strong><small></small></button>
+      </div>
+      <p id="cells-info">Select the cell by its nameplate. This page saves local profiles only. It leaves machine controls and test readings unchanged.</p>
+      <label class="cells-confirm"><input id="cells-confirm" type="checkbox" disabled><span id="cells-confirm-text">Choose a cell above to confirm its connection.</span></label>
+      <section class="cells-model" aria-label="Sensor channel calibration factors">
+        <div class="cells-model-head"><h3>Sensor channels</h3><div><button id="cells-table-edit" type="button" class="secondary">Edit table</button><button id="cells-table-save" type="button" class="primary" disabled>Save table</button></div></div>
+        <table id="cells-channel-table"><thead><tr><th>#</th><th>Sensors channel</th><th>Sensor range</th><th>Calibration factor</th></tr></thead><tbody>
+          <tr data-channel="DISP"><td>1</td><td>DISP (mm)</td><td>—</td><td>—</td></tr>
+          <tr data-channel="BEXT"><td>2</td><td>LONGEXT (mm)</td><td>—</td><td>—</td></tr>
+          <tr data-channel="LOAD1"><td>3</td><td>LOAD-1 (kN)</td><td>—</td><td>—</td></tr>
+          <tr data-channel="EXT1"><td>4</td><td>EXT-1 (mm)</td><td>—</td><td>—</td></tr>
+          <tr data-channel="LOAD2"><td>5</td><td>LOAD-2 (kN)</td><td>—</td><td>—</td></tr>
+          <tr data-channel="EXT2"><td>6</td><td>EXT-2 (mm)</td><td>—</td><td>—</td></tr>
+          <tr data-channel="EXT3"><td>7</td><td>EXT-3 (mm)</td><td>—</td><td>—</td></tr>
+          <tr data-channel="LOAD3"><td>8</td><td>LOAD-3 (kN)</td><td>—</td><td>—</td></tr>
+        </tbody></table>
+      </section>
+      <section class="cells-equation" aria-label="Calibration coefficient calculation">
+        <h3>Calculation calibration coefficient</h3>
+        <div class="cells-equation-row">
+          <label>Standard value (N)<input id="cells-standard-value" type="number" step="any"></label>
+          <span class="cells-equation-symbol">÷</span>
+          <label>Software value (N)<input id="cells-software-value" type="number" step="any"></label>
+          <span class="cells-equation-symbol">×</span>
+          <label>Old coefficient<input id="cells-old-input" type="number" step="any"></label>
+          <span class="cells-equation-symbol">=</span>
+          <label>New coefficient<output id="cells-new-coefficient">—</output></label>
+          <button id="cells-equation-calculate" type="button" class="secondary">Calculation</button>
+        </div>
+      </section>
+      <fieldset id="cells-work" disabled>
+        <legend>Reading source</legend>
+        <div class="cells-source">
+          <label>Raw readings<select id="cells-mode"><option value="plc">PLC · 40004–40005 · REAL</option><option value="manual">Manual entry</option></select></label>
+          <label id="cells-order-label">Word order<select id="cells-order"><option value="">Awaiting confirmation</option><option value="high">High word first (ABCD)</option><option value="low">Low word first (CDAB)</option></select></label>
+        </div>
+        <p id="cells-hint"></p>
+        <section id="cells-preview" aria-label="Current reading" hidden>
+          <div class="cells-reading">
+            <label>Current raw reading<input type="number" id="cells-sample" step="any" placeholder="Raw reading"></label>
+            <button type="button" class="secondary" data-read="sample">Read PLC</button>
+            <div>Software value<output id="cells-force" for="cells-sample">—</output></div>
+            <button type="button" id="cells-tare" class="primary">Tare Zero</button>
+            <button type="button" id="cells-untare" class="secondary" hidden>Clear tare</button>
+          </div>
+          <p id="cells-tare-info" role="status"></p>
+        </section>
+        <div class="cells-grid">
+          <strong>Point</strong><strong>Raw reading</strong><strong>Standard value (N)</strong>
+          <label for="cells-zero">01 &nbsp; Zero</label>
+          <div><input id="cells-zero" type="number" step="any" required><button data-read="zero" type="button" aria-label="Capture zero from PLC">Read</button></div>
+          <span>0 N</span>
+          <label for="cells-span">02 &nbsp; Span</label>
+          <div><input id="cells-span" type="number" step="any" required><button data-read="span" type="button" aria-label="Capture span from PLC">Read</button></div>
+          <input id="cells-reference" aria-label="Span standard value in newtons" type="number" step="any" required>
+          <label for="cells-check">03 &nbsp; Check</label>
+          <div><input id="cells-check" type="number" step="any" required><button data-read="check" type="button" aria-label="Capture check from PLC">Read</button></div>
+          <input id="cells-expected" aria-label="Check standard value in newtons" type="number" step="any" required>
+        </div>
+        <p>Enter standard values in newtons. Use an independent check below the span. Coefficients are in N per raw unit.</p>
+        <div class="cells-results cells-coefficients">
+          <div>Old coefficient<output id="cells-old">—</output></div>
+          <div>New coefficient<output id="cells-factor">—</output></div>
+        </div>
+        <div class="cells-results">
+          <div>Standard value · check<output id="cells-standard">—</output></div>
+          <div>Software value · new coefficient<output id="cells-measured">—</output></div>
+          <div>Check error<output id="cells-error">—</output></div>
+        </div>
+        <label class="cells-confirm" id="cells-approval" hidden><input type="checkbox" id="cells-reviewed">I reviewed the error against the required tolerance.</label>
+      </fieldset>
+      <p id="cells-status" role="status"></p>
+      <details id="cells-log">
+        <summary>Calibration history</summary>
+        <div class="cells-scroll">
+          <table><thead><tr><th>Saved</th><th>Cell (kg)</th><th>Source</th><th>Zero</th><th>Old coefficient</th><th>New coefficient</th><th>Standard value (N)</th><th>Software value (N)</th><th>Error</th></tr></thead><tbody id="cells-rows"></tbody></table>
+        </div>
+        <button class="secondary" id="cells-export" type="button">Export history (CSV)</button>
+      </details>
+    </div>
+    <div class="dialog-actions" hidden>
+      <button id="cells-reset" type="button" class="secondary">Clear inputs</button>
+      <button id="cells-review" type="button" class="secondary">Calculate &amp; check</button>
+      <button id="cells-save" type="button" class="primary" disabled>Save profile</button>
     </div>
   </dialog>
   <dialog id="calibration-dialog">
@@ -233,10 +387,11 @@
       <p class="dialog-note">Edit the report items and values before saving. Model and Standard are independent fields, so changing one does not replace the other.</p>
       <div class="report-table-wrap">
         <table class="report-table">
-          <thead><tr><th>No.</th><th>Template items</th><th>Parameters</th></tr></thead>
+          <thead><tr><th>No.</th><th>Template items</th><th>Parameters</th><th>Actions</th></tr></thead>
           <tbody id="report-rows"></tbody>
         </table>
       </div>
+      <div class="report-actions"><button id="report-add-row" class="secondary" type="button">Add</button><button id="report-save" class="primary" type="submit">Save</button></div>
   </dialog>
 </body>
 </html>

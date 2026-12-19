@@ -19,7 +19,7 @@ The manual page is a standalone web page served at `/manual.html`. Key sections:
 #### A. MANUAL JOG (Speed & direction)
 - **Control channel select**: Dropdown with options `DISP`, `LOAD1`, `LOAD2`, `LOAD3`
 - **Speed input**: Number input (min 0.001, step any), default value `10`
-- **Action buttons**: 
+- **Action buttons**:
   - `▲ Forward` (jog_up)
   - `▼ Reverse` (jog_down)
   - `■ Stop` (halt)

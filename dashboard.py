@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import posixpath
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -24,6 +25,7 @@ import webbrowser
 import zipfile
 import xml.etree.ElementTree as ET
 
+import load_cells
 from modbus_client import PLCClient
 
 try:
@@ -34,6 +36,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
+CELL_PROFILES = DATA / "load_cell_profiles.json"
 RUNTIME_CONFIG = Path(os.environ.get("LOCALAPPDATA", str(DATA))) / "TensioPilot" / "config.json"
 PORT = int(os.environ.get("TENSIOPILOT_PORT", "8770"))
 TOKEN = secrets.token_hex(24)
@@ -65,7 +68,8 @@ DEFAULT_CONFIG = {
     "testing_data_folder": str(DATA / "logs"),
     "specimen_lot_id": "9744", "specimen_shape": "bar(Cylindrical)",
     "lot_quantity": 9, "out_diameter_mm": 0.0, "lot_od_values": [], "load_capacity_kn": 19.61,
-    "test_space": "Front", "load_channel": "LOAD1", "strain_channel": "DISP",
+    "test_space": "Front", "load_channel": "LOAD1", "load_cell_capacity_kg": 2000,
+    "plc_load_word_order": "high", "strain_channel": "DISP",
     "cable_quantity": 6, "gauge_length_mm": 15000, "load_unit": "N",
     "analog_output_enabled": True, "analog_full_scale_v": 5,
     "single_cable_full_scale_n": 50, "analog_strain_percent": 10,
@@ -369,8 +373,16 @@ class ControllerState:
         self.last_error = ""
         self.version = {"firmware": "", "cpld": ""}
         self.values = {name: None for name in CHANNELS}
+        self.plc_load_raw = None
         self.timestamp = ""
         self.servo = False
+        self.sos_active = None
+        self.sos_lockout = False
+        self.sos_checked = False
+        self.forward_limit_active = None
+        self.reverse_limit_active = None
+        self.forward_limit_latched = False
+        self.reverse_limit_latched = False
         self.history = deque(maxlen=400)
         self.pending = {}
         self.csv_file = None
@@ -388,6 +400,7 @@ class ControllerState:
                 self.config.update(json.loads(RUNTIME_CONFIG.read_text(encoding="utf-8")))
             except (OSError, ValueError):
                 pass
+        self.config["load_channel"] = "LOAD1"
         self.last_log = self._latest_csv(Path(self.config["testing_data_folder"]), DATA / "logs")
 
     @staticmethod
@@ -437,6 +450,7 @@ class ControllerState:
                         self.timestamp = parts[1]
                         self.bridge_servo = parts[2] == "1"
                         self.values = {name: self._number(value) for name, value in zip(CHANNELS, parts[3:13])}
+                        self.values["LOAD1"] = self._plc_load_kn()
                         sample = {"timestamp": self.timestamp, "values": self.values.copy(), "servo": self.bridge_servo}
                         self.history.append(sample)
                         if self.csv_writer:
@@ -454,8 +468,10 @@ class ControllerState:
                 if self.process is process:
                     self.bridge_connected = self.bridge_connecting = False
                     self.process = None
-                    self._stop_recording()
+                    if not self.connected:
+                        self._stop_recording()
                     self.values = {name: None for name in CHANNELS}
+                    self.values["LOAD1"] = self._plc_load_kn()
                     self.timestamp = ""
                     self.bridge_servo = None
                     if process.poll() not in (None, 0) and not self.bridge_error:
@@ -523,11 +539,18 @@ class ControllerState:
     def controller_offline(self):
         self._stop_bridge()
         with self.lock:
-            self._stop_recording()
+            if not self.connected:
+                self._stop_recording()
             self.values = {name: None for name in CHANNELS}
+            self.values["LOAD1"] = self._plc_load_kn()
             self.timestamp = ""
             self.bridge_error = ""
         return {"ok": True, "message": "Controller offline"}
+
+    def _plc_load_kn(self):
+        if self.plc_load_raw is None:
+            return None
+        return self.plc_load_raw / 1000
 
     def _bridge_command(self, name, channel=None, speed=None, compare=None, dest=None, arrived=None):
         with self.command_lock:
@@ -584,6 +607,7 @@ class ControllerState:
             self.last_error = ""
             self.connecting = True
             self.values = {name: None for name in CHANNELS}
+            self.plc_load_raw = None
             self.timestamp = ""
             self.history.clear()
             self.plc = PLCClient(self, self.config)
@@ -603,6 +627,7 @@ class ControllerState:
             self.plc = None
             self._stop_recording()
             self.values = {name: None for name in CHANNELS}
+            self.plc_load_raw = None
             self.timestamp = ""
             self.history.clear()
         if not plc:
@@ -613,6 +638,11 @@ class ControllerState:
         if name not in {"test_on", "test_off", "servo_on", "servo_off", "tare", "move_to", "controller_halt", "jog_up", "jog_down", "halt", "set_speed"}:
             return {"ok": False, "message": "Unsupported controller command"}
         if name in {"test_on", "test_off", "servo_on", "servo_off"}:
+            with self.lock:
+                if self.sos_lockout:
+                    return {"ok": False, "message": "Release the emergency button before using servo controls."}
+                if not self.sos_checked:
+                    return {"ok": False, "message": "Read PLC emergency input 40003.13 before using servo controls."}
             # Servo enable is implemented in the S7-1200 Modbus command word.
             # Prefer the PLC path whenever the PLC connection is active;
             # otherwise retain the serial controller behavior for servo power.
@@ -627,7 +657,21 @@ class ControllerState:
         if name == "tare":
             if channel not in CHANNELS:
                 return {"ok": False, "message": "Invalid tare channel"}
-            return self._bridge_command(name, channel)
+            with self.lock:
+                plc = self.plc
+                if not self.connected or not plc or not plc.connected:
+                    return {"ok": False, "message": "Connect the PLC before taring"}
+                if channel != "LOAD1" and (not self.bridge_connected or self.process is None or self.process.poll() is not None):
+                    return {"ok": False, "message": "Bring the measurement controller Online before taring"}
+            plc_result = plc.command("tare")
+            if not plc_result.get("ok"):
+                return plc_result
+            if channel == "LOAD1":
+                return {"ok": True, "message": "PLC Load Tare Zero pulse sent"}
+            bridge_result = self._bridge_command("tare", channel)
+            if not bridge_result.get("ok"):
+                return bridge_result
+            return {"ok": True, "message": f"Tare Zero sent to PLC and {channel} measurement"}
         if name == "move_to":
             if channel not in CHANNELS or compare not in CHANNELS:
                 return {"ok": False, "message": "Invalid automatic control or target channel"}
@@ -682,7 +726,9 @@ class ControllerState:
                 "lot_od_values": lot_od_values,
                 "load_capacity_kn": float(values["load_capacity_kn"]),
                 "test_space": str(values["test_space"])[:32],
-                "load_channel": str(values["load_channel"]),
+                "load_channel": "LOAD1",
+                "load_cell_capacity_kg": int(values.get("load_cell_capacity_kg", self.config.get("load_cell_capacity_kg", 2000))),
+                "plc_load_word_order": str(values.get("plc_load_word_order", "high")),
                 "strain_channel": str(values["strain_channel"]),
                 "cable_quantity": int(values["cable_quantity"]),
                 "gauge_length_mm": float(values["gauge_length_mm"]),
@@ -716,6 +762,10 @@ class ControllerState:
             }
             if config["load_channel"] not in {"LOAD1", "LOAD2", "LOAD3"}:
                 raise ValueError("Invalid load channel")
+            if config["load_cell_capacity_kg"] not in {2000, 250, 50}:
+                raise ValueError("Invalid load cell selection")
+            if config["plc_load_word_order"] not in {"high", "low"}:
+                raise ValueError("Invalid PLC load word order")
             if config["strain_channel"] not in {"DISP", "BEXT", "EXT1", "EXT2", "EXT3"}:
                 raise ValueError("Invalid strain channel")
             if config["load_unit"] not in {"N", "kN"}:
@@ -764,8 +814,8 @@ class ControllerState:
 
     def start_recording(self):
         with self.lock:
-            if not self.bridge_connected:
-                return {"ok": False, "message": "Connect the measurement controller first"}
+            if not self.connected:
+                return {"ok": False, "message": "Connect the PLC first"}
             if self.csv_file:
                 return {"ok": False, "message": "Recording is already active"}
             folder = Path(self.config["testing_data_folder"])
@@ -1144,16 +1194,18 @@ class ControllerState:
         sheet = workbook.add_worksheet("Sheet1")
         data_sheet = workbook.add_worksheet("Data")
         lot_sheet = workbook.add_worksheet("LOT Rows")
+        template_sheet = workbook.add_worksheet("Report Template")
         sheet.hide_gridlines(2)
         data_sheet.hide_gridlines(2)
         lot_sheet.hide_gridlines(2)
+        template_sheet.hide_gridlines(2)
         sheet.set_landscape()
         sheet.fit_to_pages(1, 1)
         sheet.set_margins(0.25, 0.25, 0.25, 0.25)
-        sheet.set_column("A:A", 21)
-        sheet.set_column("B:B", 24)
-        sheet.set_column("C:C", 22)
-        sheet.set_column("D:D", 24)
+        sheet.set_column("A:A", 9)
+        sheet.set_column("B:B", 30)
+        sheet.set_column("C:C", 3)
+        sheet.set_column("D:D", 18)
         data_sheet.set_column("A:Z", 16)
         lot_sheet.set_column("A:A", 10)
         lot_sheet.set_column("B:B", 20)
@@ -1161,6 +1213,8 @@ class ControllerState:
         lot_sheet.set_column("D:E", 22)
         lot_sheet.set_column("F:F", 20)
         lot_sheet.set_column("G:G", 52)
+        template_sheet.set_column("A:A", 30)
+        template_sheet.set_column("B:B", 64)
 
         green = "#C6E8C1"
         green_dark = "#B4DDB0"
@@ -1171,6 +1225,7 @@ class ControllerState:
         value_format = workbook.add_format({"font_name": "Arial", "font_size": 10, "align": "center", "valign": "vcenter", "bg_color": green, "border": 1, "border_color": border})
         value_text_format = workbook.add_format({"font_name": "Arial", "font_size": 10, "align": "left", "valign": "vcenter", "bg_color": green, "border": 1, "border_color": border})
         header_format = workbook.add_format({"font_name": "Arial", "font_size": 10, "bold": True, "align": "center", "valign": "vcenter", "bg_color": green_dark, "border": 1, "border_color": border, "text_wrap": True})
+        checkbox_format = workbook.add_format({"font_name": "Segoe UI Symbol", "font_size": 12, "align": "center", "valign": "vcenter", "bg_color": green, "border": 1, "border_color": border})
         note_format = workbook.add_format({"font_name": "Arial", "font_size": 10, "italic": True, "align": "center", "valign": "vcenter", "bg_color": green, "border": 1, "border_color": border})
         date_format = workbook.add_format({"font_name": "Arial", "font_size": 10, "align": "center", "valign": "vcenter", "bg_color": green, "border": 1, "border_color": border, "num_format": "yyyy-mm-dd"})
 
@@ -1192,21 +1247,35 @@ class ControllerState:
             lot_sheet.autofilter(1, 0, len(lot_rows) + 1, 6)
         lot_sheet.freeze_panes(2, 0)
 
-        sheet.set_row(0, 22)
-        sheet.merge_range("A1:D1", report_value("Reportheader", default="Cable tensile test report"), title_format)
-        sheet.write_row("A3", ["LOT ID", config.get("specimen_lot_id", ""), "Company", report_value("Company", default="")], value_format)
-        sheet.write_row("A4", ["Standard", report_value("Standard", default=""), "Operator", report_value("Operator", default="")], value_format)
-        sheet.merge_range("A5:D5", "Test Parameters", section_format)
-        sheet.write_row("A6", ["Temperature", report_value("Temperature", default=""), "Relative Humidity(%)", report_value("RelativeHumidity", "Relative Humidity", default="")], value_format)
-        sheet.write_row("A7", ["Test Speed(mm/min)", report_value("TestSpeed", "Speed", default=first_stage_speed), "Gauge length(mm)", config.get("gauge_length_mm", "")], value_format)
-        sheet.write_row("A8", ["Material Type", report_value("MaterialType", "Material Type", default=""), "Test Date", report_value("TestDate", "Date", default=datetime.now().strftime("%Y-%m-%d"))], value_format)
-        sheet.merge_range("A9:D9", "Test Data", section_format)
-        sheet.write_row("A10", ["Sequence Number", "OD", "Maximum Force", ""], header_format)
-        sheet.write_row("A11", ["", "mm", "N", ""], header_format)
-        sequence = "01" if series else ""
-        sheet.write_row("A12", [sequence, config.get("out_diameter_mm", ""), maximum_force, ""], value_format)
+        template_sheet.merge_range("A1:B1", "Report Template Values", title_format)
+        template_sheet.write_row("A2", ["Template item", "Parameter"], header_format)
+        for row_index, entry in enumerate(config.get("report_template", []), start=2):
+            if not isinstance(entry, dict):
+                continue
+            template_sheet.write(row_index, 0, str(entry.get("item", "")), value_text_format)
+            template_sheet.write(row_index, 1, str(entry.get("parameter", "")), value_text_format)
+        template_sheet.freeze_panes(2, 0)
+
         if series:
+            sheet.write("A1", "Zoom", label_format)
+            sheet.write("B1", "Auto", value_format)
+            sheet.data_validation("B1", {"validate": "list", "source": ["Auto", "2x", "4x"]})
+            sheet.merge_range("A2:B2", "Click LOT checkboxes to show / hide curves", note_format)
+            sheet.write_row("A3", ["Show", "LOT / curve"], header_format)
+            selection_rows = []
+            for index, item in enumerate(series):
+                row_index = index + 3
+                excel_row = row_index + 1
+                selection_rows.append(excel_row)
+                sheet.insert_checkbox(row_index, 0, True, checkbox_format)
+                sheet.write(row_index, 1, item["key"], value_text_format)
+
+            all_x = [point[0] for item in series for point in item["points"]]
+            x_min, x_max = min(all_x), max(all_x)
+            x_center = (x_min + x_max) / 2
+            x_span = max(x_max - x_min, 1e-9)
             data_columns = []
+            raw_columns = []
             for index, item in enumerate(series):
                 start_column = index * 2
                 data_sheet.write(0, start_column, f"{item['key']} Time (sec)", header_format)
@@ -1214,13 +1283,37 @@ class ControllerState:
                 for row_index, (x_value, y_value) in enumerate(item["points"], start=1):
                     data_sheet.write_number(row_index, start_column, x_value, value_format)
                     data_sheet.write_number(row_index, start_column + 1, y_value, value_format)
-                data_columns.append((start_column, len(item["points"]), item["key"], item["color"]))
+                raw_columns.append((start_column, len(item["points"]), item["key"], item["color"]))
+            helper_start = len(series) * 2
+            for index, (start_column, point_count, key, color) in enumerate(raw_columns):
+                raw_points = series[index]["points"]
+                filtered_x_col = helper_start + index * 2
+                filtered_y_col = filtered_x_col + 1
+                data_sheet.write(0, filtered_x_col, f"{key} selected time", header_format)
+                data_sheet.write(0, filtered_y_col, f"{key} selected load", header_format)
+                raw_x_ref = xlsxwriter.utility.xl_col_to_name(start_column)
+                raw_y_ref = xlsxwriter.utility.xl_col_to_name(start_column + 1)
+                selected_ref = f"'Sheet1'!$A${selection_rows[index]}"
+                zoom_ref = "'Sheet1'!$B$1"
+                for row_index in range(1, point_count + 1):
+                    raw_x = f"{raw_x_ref}{row_index + 1}"
+                    raw_y = f"{raw_y_ref}{row_index + 1}"
+                    # Excel may display chart formula cached results before it
+                    # recalculates the workbook. The default selectors are
+                    # Every LOT is initially checked and zoom defaults to Auto,
+                    # so cache the corresponding raw point instead of zero.
+                    cached_x, cached_y = raw_points[row_index - 1]
+                    active = f'{selected_ref}=TRUE'
+                    zoom_ok = f'OR({zoom_ref}="Auto",ABS({raw_x}-{x_center})<={x_span}/(2*IFERROR(VALUE(SUBSTITUTE({zoom_ref},"x","")),1)))'
+                    data_sheet.write_formula(row_index, filtered_x_col, f"=IF({active},IF({zoom_ok},{raw_x},NA()),NA())", value_format, cached_x)
+                    data_sheet.write_formula(row_index, filtered_y_col, f"=IF({active},IF({zoom_ok},{raw_y},NA()),NA())", value_format, cached_y)
+                data_columns.append((filtered_x_col, point_count, key, color, filtered_y_col))
             chart = workbook.add_chart({"type": "scatter", "subtype": "straight"})
-            for start_column, point_count, key, color in data_columns:
+            for start_column, point_count, key, color, y_column in data_columns:
                 chart.add_series({
                     "name": key,
                     "categories": ["Data", 1, start_column, point_count, start_column],
-                    "values": ["Data", 1, start_column + 1, point_count, start_column + 1],
+                    "values": ["Data", 1, y_column, point_count, y_column],
                     "line": {"color": color, "width": 1.5},
                     "marker": {"type": "none"},
                 })
@@ -1228,24 +1321,57 @@ class ControllerState:
             chart.set_x_axis({"name": request_data.get("overlay_x_label") or "Time (sec)", "name_font": {"name": "Arial", "size": 10}, "num_font": {"name": "Arial", "size": 9}, "major_gridlines": {"visible": True, "line": {"color": "#D9D9D9", "width": 1}}})
             chart.set_y_axis({"name": request_data.get("overlay_y_label") or "Load (N)", "name_font": {"name": "Arial", "size": 10}, "num_font": {"name": "Arial", "size": 9}, "major_gridlines": {"visible": True, "line": {"color": "#D9D9D9", "width": 1}}})
             chart.set_legend({"position": "right"})
+            chart.show_hidden_data()
             chart.set_chartarea({"border": {"color": "#7F7F7F", "width": 1}})
             chart.set_plotarea({"border": {"color": "#BFBFBF", "width": 1}, "fill": {"color": "#FFFFFF"}})
-            chart.set_size({"width": 760, "height": 430})
-            sheet.insert_chart("A14", chart)
-        else:
-            sheet.merge_range("A14:D14", "No overlay readings available", note_format)
-        sheet.merge_range("A36:B36", "Test:", value_format)
-        sheet.merge_range("C36:D36", "Proof:", value_format)
+            chart.set_size({"width": 900, "height": 560})
+            sheet.insert_chart("D3", chart)
+        data_sheet.hide()
+        workbook.set_calc_mode("auto")
         workbook.close()
         return output.getvalue()
 
+    def load_cell_action(self, body):
+        if not isinstance(body, dict):
+            raise ValueError("Expected a load cell request.")
+        action = body.get("action")
+        if action == "history":
+            return {"ok": True, "rows": load_cells.history(CELL_PROFILES)}
+        with self.lock:
+            word = getattr(self, "modbus", {})
+            if self.csv_file or (self.connected and (word.get("forward") or word.get("reverse"))):
+                raise ValueError("Finish recording and motion before calibration.")
+            plc = self.plc if self.connected else None
+        if action == "read":
+            if not plc:
+                raise ValueError("Connect the PLC first.")
+            load_cells.validate_cell(body)
+            return {"ok": True, "raw": plc.read_load_raw(body["source"])}
+        if action not in ("review", "save"):
+            raise ValueError("Unknown calibration action.")
+        result = load_cells.calculate(body)
+        if action == "save":
+            if body.get("reviewed") is not True:
+                raise ValueError("Review the check error before saving.")
+            return {"ok": True, "rows": load_cells.history(CELL_PROFILES, result)}
+        return {"ok": True, "result": result}
+
     def snapshot(self):
         with self.lock:
+            values = dict(self.values)
+            if self.plc_load_raw is not None:
+                values["LOAD1"] = self._plc_load_kn()
             return {
                 "connected": self.connected, "connecting": self.connecting,
                 "error": self.last_error, "version": self.version,
-                "values": self.values, "timestamp": self.timestamp,
+                "values": values, "timestamp": self.timestamp,
                 "servo": self.servo, "modbus": getattr(self, "modbus", {}), "recording": self.csv_file is not None,
+                "sos_active": self.sos_active, "sos_lockout": self.sos_lockout,
+                "sos_checked": self.sos_checked,
+                "forward_limit_active": self.forward_limit_active,
+                "reverse_limit_active": self.reverse_limit_active,
+                "forward_limit_latched": self.forward_limit_latched,
+                "reverse_limit_latched": self.reverse_limit_latched,
                 "measurements_connected": self.bridge_connected, "measurements_connecting": self.bridge_connecting,
                 "measurements_error": self.bridge_error, "measurement_servo": self.bridge_servo,
                 "measurement_version": getattr(self, "bridge_version", {"firmware": "", "cpld": ""}),
@@ -1434,6 +1560,11 @@ class Handler(BaseHTTPRequestHandler):
                 SESSIONS.pop(session, None)
             expired_cookie = "tensio_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
             return self._json({"ok": True}, extra_headers={"Set-Cookie": expired_cookie})
+        if route == "/api/load-cells":
+            try:
+                return self._json(STATE.load_cell_action(body))
+            except (ValueError, OSError, OverflowError) as exc:
+                return self._json({"ok": False, "message": str(exc)}, 400)
         if route == "/api/connect":
             result = STATE.connect()
         elif route == "/api/disconnect":
@@ -1469,8 +1600,18 @@ class Handler(BaseHTTPRequestHandler):
         self._json(result, 200 if result["ok"] else 400)
 
 
+class DashboardServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR can send dashboard requests to two different processes.
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server = DashboardServer(("127.0.0.1", PORT), Handler)
     print(f"TensioPilot dashboard: http://127.0.0.1:{PORT}/", flush=True)
     if "--no-browser" not in sys.argv:
         webbrowser.open(f"http://127.0.0.1:{PORT}/")

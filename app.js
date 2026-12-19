@@ -60,8 +60,32 @@ let chartConfig = {...defaultChartConfig};
 const chartSampleKeys = new Set();
 let activeCalibrationCurve = null;
 let activeLotCurve = null;
-const completedCalibrationCurves = [];
+const completedCurveStorageKey = 'cts-completed-calibration-curves';
+let completedCalibrationCurves = [];
 let loadedDataCurve = null;
+try {
+  const savedCurves = JSON.parse(localStorage.getItem(completedCurveStorageKey) || '[]');
+  const savedCompleted = Array.isArray(savedCurves) ? savedCurves : savedCurves.completed;
+  if (Array.isArray(savedCompleted)) completedCalibrationCurves = savedCompleted
+    .filter(curve => curve && Array.isArray(curve.samples) && curve.samples.length)
+    .slice(-50);
+  if (!Array.isArray(savedCurves) && savedCurves.loaded && Array.isArray(savedCurves.loaded.curves)) {
+    loadedDataCurve = savedCurves.loaded;
+  }
+} catch (_) { /* ignore invalid saved graph data */ }
+function persistCompletedCalibrationCurves() {
+  const compact = completedCalibrationCurves.slice(-50).map(curve => ({
+    ...curve,
+    samples:(curve.samples || []).slice(-300),
+  }));
+  const loaded = loadedDataCurve ? {
+    ...loadedDataCurve,
+    curves:(loadedDataCurve.curves || []).slice(0, 20).map(curve => ({...curve, points:(curve.points || []).slice(-2000)})),
+    points:(loadedDataCurve.points || []).slice(-2000),
+  } : null;
+  try { localStorage.setItem(completedCurveStorageKey, JSON.stringify({completed:compact, loaded})); }
+  catch (_) { notice('Graph is visible now but could not be stored for the next refresh.', true); }
+}
 let reportOverlaySeries = [];
 const overlayParameters = ['displacement', 'load', 'strain', 'time', 'single_cable', 'long_extension', 'extension', 'output'];
 const defaultOverlayColors = {displacement:'#2056b7', load:'#0b9eb0', strain:'#d64e7b', time:'#de8a24', single_cable:'#168042', long_extension:'#8c54c7', extension:'#df6f49', output:'#a47a12'};
@@ -255,6 +279,7 @@ async function openTestData(file) {
     const curves = Array.isArray(result.curves) ? result.curves : [];
     if (!curves.length) throw new Error('The workbook has no readable TensioPilot test curves.');
     loadedDataCurve = {key:file.name, lotId:file.name.replace(/\.[^.]+$/, ''), curves, points:curves[0].points};
+    persistCompletedCalibrationCurves();
     renderCharts(state || {history:[], config:config || {}});
     const pointCount = curves.reduce((total, curve) => total + curve.points.length, 0);
     notice(`Opened ${file.name} · ${curves.length} curve${curves.length === 1 ? '' : 's'} · ${pointCount.toLocaleString()} readings`);
@@ -368,14 +393,15 @@ function fmt(value, digits = 4) {
 
 let speedDirty = false;
 let speedWriting = false;
+let jogCommandPending = false;
 async function applySpeed() {
   const speed = Number($('jog-speed').value);
-  if (!Number.isFinite(speed) || speed <= 0) { notice('Enter a positive jog speed', true); return; }
-  if (speedWriting) return;
+  if (!Number.isFinite(speed) || speed <= 0) { notice('Enter a positive jog speed', true); return false; }
+  if (speedWriting) return false;
   speedWriting = true;
   const input = $('jog-speed');
   input.classList.add('pending-write');
-  $('speed-status').textContent = 'Writing 40001–40002…';
+  $('speed-status').textContent = 'Applying speed…';
   try {
     const result = await post('/api/command', {name:'set_speed', speed});
     if (result.ok) {
@@ -384,18 +410,33 @@ async function applySpeed() {
         speedDirty = false;
         input.value = result.speed;
         input.classList.remove('pending-write');
-        $('speed-status').textContent = `Confirmed: ${result.speed} mm/sec · 40001–40002`;
+        $('speed-status').textContent = `Applied: ${result.speed} mm/sec`;
+        return true;
       }
     } else {
       speedDirty = true;
       $('speed-status').textContent = 'Write failed — press OK to retry';
     }
+    return false;
   } finally { speedWriting = false; }
 }
 
-function jog(direction) {
+async function jog(direction) {
+  if (jogCommandPending) return;
+  if (speedWriting) { notice('Wait for the jog speed write to finish', true); return; }
+  const enteredSpeed = Number($('jog-speed').value);
+  if (!Number.isFinite(enteredSpeed) || enteredSpeed <= 0) { notice('Apply a valid speed first', true); return; }
+  if (speedDirty || enteredSpeed !== jogSpeed) {
+    const applied = await applySpeed();
+    if (!applied) return;
+  }
   if (!Number.isFinite(jogSpeed) || jogSpeed <= 0) { notice('Apply a valid speed first', true); return; }
-  post('/api/command', {name: direction, channel: jogChannel, speed: jogSpeed});
+  jogCommandPending = true;
+  try {
+    await post('/api/command', {name: direction, channel: jogChannel, speed: jogSpeed});
+  } finally {
+    jogCommandPending = false;
+  }
 }
 
 async function donutJog(direction, channel = jogChannel, shouldCancel = () => false) {
@@ -411,8 +452,28 @@ async function donutJog(direction, channel = jogChannel, shouldCancel = () => fa
   return post('/api/command', {name:direction, channel, speed:speedResult.speed});
 }
 
-function zeroMetric(displayId, channel) {
-  post('/api/command', {name:'tare', channel});
+let tarePending = false;
+const displayTares = {};
+async function tareChannel(channel) {
+  if (tarePending) return;
+  const resolvedChannel = channel === 'STRAIN' ? ((config && config.strain_channel) || 'DISP') : channel;
+  if (!state?.connected || (resolvedChannel !== 'LOAD1' && !state?.measurements_connected)) {
+    notice(resolvedChannel === 'LOAD1' ? 'Connect the PLC before taring load.' : 'Connect both the PLC and measurement controller before taring.', true);
+    return;
+  }
+  if (!['DISP', 'BEXT', 'LOAD1', 'EXT1', 'EXT2'].includes(resolvedChannel)) {
+    notice('Select a valid tare channel.', true);
+    return;
+  }
+  $('tare-channel').value = channel;
+  tarePending = true;
+  if (state) render(state);
+  const before = state?.values?.[resolvedChannel];
+  try {
+    const result = await post('/api/command', {name:'tare', channel:resolvedChannel});
+    if (result.ok && Number.isFinite(before)) displayTares[resolvedChannel] = before;
+  }
+  finally { tarePending = false; if (state) render(state); }
 }
 
 function newCalibrationRow(values = {}) {
@@ -574,6 +635,7 @@ function clearCurrentLotResults() {
     const curve = completedCalibrationCurves[i];
     if (curve.lotIndex > 0 && curve.lotId === lotId) completedCalibrationCurves.splice(i, 1);
   }
+  persistCompletedCalibrationCurves();
   saveCalibrationRows();
   renderCalibrationRows();
   renderCalibrationResults();
@@ -613,7 +675,7 @@ function updateCalibrationUi() {
 
 function startCalibrationLotFlow() {
   if (activeCalibrationRun || calibrationLotFlow) return;
-  if (!state?.connected || !state?.measurements_connected) { notice('Connect the PLC and measurement controller first', true); return; }
+  if (!state?.connected) { notice('Connect the PLC first', true); return; }
   if (!calibrationRows.length) { notice('Add at least one calibration program', true); return; }
   const invalid = calibrationRows.findIndex(row => !Number.isFinite(Number(row.target)) || !Number.isFinite(Number(row.speed)) || Number(row.speed) <= 0 || !Number.isFinite(Number(row.hold)) || Number(row.hold) < 0);
   if (invalid >= 0) { notice(`Program ${invalid + 1} needs a target, positive speed, and valid hold time`, true); return; }
@@ -683,7 +745,7 @@ async function startCalibrationRun(rowId, options = {}) {
   const row = calibrationRows.find(item => item.id === Number(rowId));
   const target = Number(row?.target), speed = Number(row?.speed), hold = Number(row?.hold), startLoad = currentCalibrationLoad();
   if (!row || !Number.isFinite(target) || !Number.isFinite(speed) || speed <= 0 || !Number.isFinite(hold) || hold < 0) { notice('Enter a target load, positive speed, and valid holding time', true); return; }
-  if (!state?.connected || !state?.measurements_connected) { notice('Connect the PLC and measurement controller first', true); return; }
+  if (!state?.connected) { notice('Connect the PLC first', true); return; }
   if (!Number.isFinite(startLoad)) { notice('A live load reading is required to start', true); return; }
   const run = {rowId:row.id, target, speed, currentSpeed:speed, speedMultiplier:1, speedChangePending:false, hold, direction:row.direction, startLoad, startedAt:null, phase:'starting', cancelled:false, managed:!!options.managed, lotIndex:options.lotIndex || null, lotId:options.lotId || config?.specimen_lot_id || 'Unassigned', lotQuantity:options.lotQuantity || null};
   activeCalibrationRun = run;
@@ -755,6 +817,7 @@ async function finishCalibrationRun(result, {completed = false} = {}) {
   if (completed && stopResult.ok && !run.managed && activeCalibrationCurve?.samples.length) {
     completedCalibrationCurves.push({...activeCalibrationCurve, samples:[...activeCalibrationCurve.samples]});
     if (completedCalibrationCurves.length > 50) completedCalibrationCurves.shift();
+    persistCompletedCalibrationCurves();
   }
   activeCalibrationCurve = null;
   renderCalibrationResults();
@@ -774,6 +837,7 @@ async function finishCalibrationRun(result, {completed = false} = {}) {
         if (completed && stopResult.ok && activeLotCurve?.samples.length) {
           completedCalibrationCurves.push({...activeLotCurve, samples:[...activeLotCurve.samples]});
           if (completedCalibrationCurves.length > 50) completedCalibrationCurves.shift();
+          persistCompletedCalibrationCurves();
         }
         activeLotCurve = null;
         calibrationLotFlow = null;
@@ -793,7 +857,7 @@ async function finishCalibrationRun(result, {completed = false} = {}) {
 function tickCalibration() {
   const run = activeCalibrationRun;
   if (!run || !['running', 'holding'].includes(run.phase)) { updateCalibrationUi(); return; }
-  if (!state?.connected || !state?.measurements_connected) { finishCalibrationRun('Run interrupted: controller disconnected'); return; }
+  if (!state?.connected) { finishCalibrationRun('Run interrupted: PLC disconnected'); return; }
   if (run.phase === 'holding') {
     if (Date.now() >= run.holdUntil) finishCalibrationRun('Target reached', {completed:true});
     else updateCalibrationUi();
@@ -845,7 +909,7 @@ function seqAim(key) {
   if (key === 'long_extension') return v.BEXT;
   if (key === 'extension') return v.EXT1;
   if (key === 'load') {
-    const raw = v[(config && config.load_channel) || 'LOAD1'];
+    const raw = v.LOAD1;
     return Number.isFinite(raw) ? raw * 1000 : null;
   }
   if (key === 'strain') {
@@ -1084,7 +1148,7 @@ function tickSequence() {
 }
 
 function metrics(values, cfg) {
-  const loadRaw = values[cfg.load_channel];
+  const loadRaw = values.LOAD1;
   const loadN = Number.isFinite(loadRaw) ? loadRaw * 1000 : null;
   const strainRaw = values[cfg.strain_channel];
   const strain = Number.isFinite(strainRaw) ? strainRaw / cfg.gauge_length_mm * 100 : null;
@@ -1126,6 +1190,7 @@ function renderSummary(cfg) {
   const pairs = [
     ['LOT ID', cfg.specimen_lot_id], ['Specimen shape', cfg.specimen_shape],
     ['Quantity of LOT', cfg.lot_quantity], ['Out OD Diameter (mm)', `${cfg.out_diameter_mm} mm`],
+    ['Load cell', ({2000:'Cell 1 — 2,000 kg', 250:'Cell 2 — 250 kg', 50:'Cell 3 — 50 kg'})[Number(cfg.load_cell_capacity_kg)] || 'Not selected'],
   ];
   const editHandlers = {'LOT ID':openLotEdit, 'Out OD Diameter (mm)':openDiameterEdit};
   dl.replaceChildren();
@@ -1156,9 +1221,9 @@ function renderLotRows(cfg, values) {
   const quantity = Number.isFinite(cfg.lot_quantity) ? Math.max(0, Math.min(50, cfg.lot_quantity)) : 0;
   const defaultDiameter = Number.isFinite(cfg.out_diameter_mm) ? cfg.out_diameter_mm : null;
   const lotDiameters = Array.isArray(cfg.lot_od_values) ? cfg.lot_od_values : [];
-  const force = Number.isFinite(cfg.load_capacity_kn) ? fmt(cfg.load_capacity_kn * 1000, 0) : '\u2014';
-  const strain = Number.isFinite(cfg.analog_strain_percent) ? fmt(cfg.analog_strain_percent, 1) : '\u2014';
-  const longExtension = values && Number.isFinite(values.BEXT) ? fmt(values.BEXT, 2) : '\u2014';
+  const force = Number.isFinite(peaks.load) ? fmt(peaks.load, 0) : '\u2014';
+  const strain = Number.isFinite(peaks.strain) ? fmt(peaks.strain, 2) : '\u2014';
+  const longExtension = Number.isFinite(peaks.bext) ? fmt(peaks.bext, 2) : '\u2014';
   const filter = (($('lot-filter') && $('lot-filter').value) || '').trim().toLowerCase();
   body.replaceChildren();
   let shown = 0;
@@ -1273,6 +1338,7 @@ function clearOverlayGraphs() {
   if (!completedCalibrationCurves.length && !loadedDataCurve) return;
   completedCalibrationCurves.length = 0;
   loadedDataCurve = null;
+  persistCompletedCalibrationCurves();
   reportOverlaySeries = [];
   renderCharts(state || {history:[], config:config || {}});
   notice('Overlay graphs cleared');
@@ -1475,8 +1541,8 @@ function renderCharts(snapshot) {
   $('overlay-clear-btn').disabled = completedCalibrationCurves.length === 0 && !loadedDataCurve;
   updateOverlayVisibilityButtons();
   reportOverlaySeries = overlaySeries.filter(item => item.visible).map(item => ({key:item.key, color:item.color, points:item.points.map(([x, y]) => [x, y])}));
-  const currentCurve = loadedDataCurve || activeLotCurve || activeCalibrationCurve;
-  const currentCurvePoints = currentCurve ? calibrationGraphPoints(currentCurve, snapshot.config, xKey, singleYKey) : [];
+  const currentCurve = loadedDataCurve || activeLotCurve || activeCalibrationCurve || {samples:snapshot.history || []};
+  const currentCurvePoints = calibrationGraphPoints(currentCurve, snapshot.config, xKey, singleYKey);
   const xLabel = chartAxisLabel(xKey, snapshot.config);
   const overlayYLabel = chartAxisLabel(overlayYKey, snapshot.config);
   const singleYLabel = chartAxisLabel(singleYKey, snapshot.config);
@@ -1486,7 +1552,7 @@ function renderCharts(snapshot) {
   const legend = $('overlay-legend');
   legend.replaceChildren();
   for (const item of overlaySeries) {
-    const label = document.createElement('label');
+    const label = document.createElement('div');
     label.className = 'chart-legend-item';
     if (!item.visible) label.classList.add('is-hidden');
     const checkbox = document.createElement('input');
@@ -1496,10 +1562,30 @@ function renderCharts(snapshot) {
     checkbox.setAttribute('aria-label', `Show ${item.key} in overlay chart`);
     checkbox.addEventListener('change', () => {
       item.source.visible = checkbox.checked;
+      persistCompletedCalibrationCurves();
       renderCharts(state || {history:[], config:config || {}});
     });
     const swatch = document.createElement('i'); swatch.style.backgroundColor = item.color;
-    label.append(checkbox, swatch, document.createTextNode(item.key));
+    const name = document.createElement('span'); name.textContent = item.key;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'chart-legend-delete';
+    remove.textContent = '×';
+    remove.title = `Delete ${item.key} graph`;
+    remove.setAttribute('aria-label', `Delete ${item.key} graph`);
+    remove.addEventListener('click', () => {
+      const completedIndex = completedCalibrationCurves.indexOf(item.source);
+      if (completedIndex >= 0) completedCalibrationCurves.splice(completedIndex, 1);
+      persistCompletedCalibrationCurves();
+      if (loadedDataCurve?.curves) {
+        loadedDataCurve.curves = loadedDataCurve.curves.filter(curve => curve !== item.source);
+        if (!loadedDataCurve.curves.length) loadedDataCurve = null;
+      }
+      persistCompletedCalibrationCurves();
+      renderCharts(state || {history:[], config:config || {}});
+      notice(`Deleted ${item.key} graph`);
+    });
+    label.append(checkbox, swatch, name, remove);
     legend.append(label);
   }
 
@@ -1510,8 +1596,46 @@ function renderCharts(snapshot) {
   $('single-chart-title').textContent = currentCurve?.lotId ? `${singleTitle} · ${currentCurve.lotId}` : singleTitle;
 }
 
+function updatePlcAlerts(snapshot) {
+  const alert = $('sos-alert');
+  if (!alert) return;
+  const checked = snapshot.sos_checked === true;
+  const active = snapshot.connected && checked && snapshot.sos_active === true;
+  const locked = snapshot.connected && (!checked || snapshot.sos_lockout === true);
+  if (alert.hidden !== !locked) alert.hidden = !locked;
+  alert.classList.toggle('sos-unknown', locked && !active);
+  $('sos-indicator').hidden = !locked;
+  $('sos-indicator').textContent = active ? 'SOS · 40003.13 LOW' : checked ? 'SOS · PLC status unknown' : 'SOS · Checking 40003.13';
+  $('sos-title').textContent = active ? 'SOS · Release the emergency button' : checked ? 'SOS · PLC status unknown' : 'SOS · Checking emergency input';
+  const message = active
+    ? 'Servo controls are unavailable while PLC emergency input 40003.13 is low.'
+    : checked ? 'PLC status is unavailable. Servo controls will unlock after the PLC reports the input high.'
+    : 'Servo controls remain locked until the dashboard reads PLC emergency input 40003.13.';
+  if ($('sos-status').textContent !== message) $('sos-status').textContent = message;
+  for (const [direction, visible] of [
+    ['forward', snapshot.forward_limit_latched === true],
+    ['reverse', snapshot.reverse_limit_latched === true]
+  ]) {
+    const limitAlert = $(`${direction}-limit-alert`);
+    const limitActive = snapshot.connected && snapshot[`${direction}_limit_active`] === true;
+    if (limitAlert.hidden !== !visible) limitAlert.hidden = !visible;
+    limitAlert.classList.toggle('plc-alert-unknown', visible && !limitActive);
+    $(`${direction}-limit-title`).textContent = limitActive
+      ? `SOS · ${direction[0].toUpperCase() + direction.slice(1)} limit reached`
+      : `SOS · ${direction[0].toUpperCase() + direction.slice(1)} limit status unknown`;
+    $(`${direction}-limit-status`).textContent = limitActive
+      ? `The PLC ${direction} limit input is high.`
+      : 'PLC status is unavailable. This alert will clear after a low limit reading.';
+  }
+  $('plc-alerts').hidden = !locked && snapshot.forward_limit_latched !== true && snapshot.reverse_limit_latched !== true;
+}
+
 function render(snapshot) {
   state = snapshot; config = snapshot.config;
+  if (window.updateCellsDemo) window.updateCellsDemo(snapshot);
+  if (!snapshot.connected) Object.keys(displayTares).forEach(key => delete displayTares[key]);
+  updatePlcAlerts(snapshot);
+  window.updateLoadCellDialog?.();
   if ($('system-dialog').open) updateSystemDetails();
   const connected = snapshot.connected;
   const connecting = snapshot.connecting;
@@ -1534,14 +1658,20 @@ function render(snapshot) {
     : snapshot.measurements_error ? `Controller: ${snapshot.measurements_error}` : 'Controller: Offline';
   $('controller-link-indicator').classList.toggle('active', !!snapshot.measurements_connected);
   const modbus = snapshot.connected && snapshot.modbus;
-  $('modbus-data').textContent = modbus ? `Velocity: ${modbus.velocity}` : 'Velocity: —';
+  const plcLoadRaw = modbus && Number.isFinite(Number(modbus.load))
+    ? Number(modbus.load) : (modbus && Number.isFinite(Number(modbus['40004']))
+      ? Number(modbus['40004']) : null);
+  $('modbus-data').textContent = modbus
+    ? `Velocity: ${modbus.velocity} · 40004 signed: ${plcLoadRaw ?? '—'} · Load: ${fmt(plcLoadRaw)} N`
+    : 'Velocity: — · Load 40004: —';
   $('connect-btn').disabled = connected || connecting;
   $('disconnect-btn').disabled = !connected && !connecting && !snapshot.measurements_connected && !snapshot.measurements_connecting;
   $('halt-btn').disabled = !connected;
   const servoControlConnected = connected || !!snapshot.measurements_connected;
-  $('servo-on-btn').disabled = !servoControlConnected;
-  $('servo-off-btn').disabled = !servoControlConnected;
-  $('test-toggle-btn').disabled = !connected;
+  const servoLocked = snapshot.sos_lockout === true || (connected && snapshot.sos_checked !== true);
+  $('servo-on-btn').disabled = !servoControlConnected || servoLocked;
+  $('servo-off-btn').disabled = !servoControlConnected || servoLocked;
+  $('test-toggle-btn').disabled = !connected || servoLocked;
   $('jog-forward-btn').disabled = !connected;
   $('jog-backward-btn').disabled = !connected;
   $('jog-stop-btn').disabled = !connected;
@@ -1549,18 +1679,21 @@ function render(snapshot) {
   $('donut-backward-btn').disabled = !connected;
   $('donut-stop-btn').disabled = !connected;
   $('donut-jog-speed').disabled = !connected;
-  $('donut-servo-on-btn').disabled = !servoControlConnected;
-  $('donut-servo-off-btn').disabled = !servoControlConnected;
-  $('tare-btn').disabled = !snapshot.measurements_connected;
+  $('donut-servo-on-btn').disabled = !servoControlConnected || servoLocked;
+  $('donut-servo-off-btn').disabled = !servoControlConnected || servoLocked;
+  const tareReady = connected && !!snapshot.measurements_connected && !tarePending;
+  const loadTareReady = connected && !tarePending;
+  $('tare-btn').disabled = $('tare-channel').value === 'LOAD1' ? !loadTareReady : !tareReady;
   $('jog-speed').disabled = !connected;
   $('jog-channel').disabled = !connected;
   $('jog-ok-btn').disabled = !connected || speedWriting;
-  $('disp-zero-btn').disabled = !snapshot.measurements_connected;
-  $('bext-zero-btn').disabled = !snapshot.measurements_connected;
-  $('load-zero-btn').disabled = !snapshot.measurements_connected;
-  $('strain-zero-btn').disabled = !snapshot.measurements_connected;
+  $('disp-zero-btn').disabled = !tareReady;
+  $('bext-zero-btn').disabled = !tareReady;
+  $('load-zero-btn').disabled = !loadTareReady;
+  $('strain-zero-btn').disabled = !tareReady;
   ['calibration-disp-zero-btn', 'calibration-bext-zero-btn', 'calibration-load-zero-btn', 'calibration-strain-zero-btn']
-    .forEach(id => { $(id).disabled = !snapshot.measurements_connected; });
+    .forEach(id => { $(id).disabled = !tareReady; });
+  $('calibration-load-zero-btn').disabled = !loadTareReady;
   const servoKnown = connected || !!snapshot.measurements_connected;
   const servoOn = connected ? snapshot.servo === true : snapshot.measurement_servo === true;
   $('servo-status').textContent = servoKnown ? (servoOn ? 'ON' : 'OFF') : 'Unknown';
@@ -1577,9 +1710,17 @@ function render(snapshot) {
   if (connected && snapshot.modbus && !speedDirty && !speedWriting) {
     jogSpeed = snapshot.modbus.velocity;
     $('jog-speed').value = jogSpeed;
-    $('speed-status').textContent = `PLC: ${jogSpeed} mm/sec · 40001–40002`;
+    $('speed-status').textContent = `Applied: ${jogSpeed} mm/sec`;
   }
-  const v = snapshot.values, m = metrics(v, config);
+  // The signed PLC register 40004 is authoritative for Load. Use the latest
+  // Modbus sample directly so a controller SAMPLE cannot overwrite it while
+  // the stage is jogging.
+  const v = {...snapshot.values};
+  if (Number.isFinite(plcLoadRaw)) v.LOAD1 = plcLoadRaw / 1000;
+  for (const [channel, offset] of Object.entries(displayTares)) {
+    if (Number.isFinite(v[channel]) && Number.isFinite(offset)) v[channel] -= offset;
+  }
+  const m = metrics(v, config);
   $('m-disp').textContent = fmt(v.DISP);
   $('m-bext').textContent = fmt(v.BEXT);
   $('m-load').textContent = fmt(m.loadShown);
@@ -1613,7 +1754,10 @@ async function refresh() {
     render(snapshot);
     restoreConnections(snapshot);
   }
-  catch (error) { notice('Dashboard server is unavailable', true); }
+  catch (error) {
+    updatePlcAlerts({...state, connected:false, sos_active:null});
+    notice('Dashboard server is unavailable', true);
+  }
   finally { refresh.inFlight = false; }
 }
 
@@ -1625,6 +1769,19 @@ function readConnectionIntent() {
 function saveConnectionIntent(intent) {
   localStorage.setItem(connectionIntentKey, JSON.stringify(intent));
 }
+window.addEventListener('pagehide', () => {
+  const shouldDisconnect = !!(state?.connected || state?.connecting ||
+    state?.measurements_connected || state?.measurements_connecting ||
+    readConnectionIntent().plc || readConnectionIntent().measurements);
+  saveConnectionIntent({});
+  if (shouldDisconnect) {
+    fetch('/api/disconnect', {
+      method:'POST', keepalive:true,
+      headers:{'Content-Type':'application/json','X-CTS-Token':token},
+      body:'{}',
+    }).catch(() => {});
+  }
+});
 async function restoreConnections(snapshot) {
   if (restoreConnections.inFlight) return;
   restoreConnections.inFlight = true;
@@ -1781,8 +1938,8 @@ function reportRowsFromConfig() {
 function renderReportRows(rows) {
   const body = $('report-rows');
   body.replaceChildren();
-  const source = rows.slice(0, 20);
-  while (source.length < 20) source.push({item:'', parameter:''});
+  const source = rows.slice(0, 50);
+  if (!source.length) source.push({item:'', parameter:''});
   source.forEach((row, index) => {
     const tr = document.createElement('tr');
     const number = document.createElement('td'); number.textContent = String(index + 1);
@@ -1792,7 +1949,11 @@ function renderReportRows(rows) {
     const valueCell = document.createElement('td');
     const parameter = document.createElement('input'); parameter.type = 'text'; parameter.maxLength = 240; parameter.value = row.parameter;
     parameter.dataset.reportField = 'parameter'; parameter.setAttribute('aria-label', `Report parameter ${index + 1}`);
-    itemCell.append(item); valueCell.append(parameter); tr.append(number, itemCell, valueCell); body.append(tr);
+    const actions = document.createElement('td');
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'secondary report-delete-row'; remove.textContent = 'Delete';
+    remove.setAttribute('aria-label', `Delete report row ${index + 1}`);
+    actions.append(remove);
+    itemCell.append(item); valueCell.append(parameter); tr.append(number, itemCell, valueCell, actions); body.append(tr);
   });
 }
 
@@ -1806,6 +1967,18 @@ function collectReportRows() {
     item: row.querySelector('[data-report-field="item"]').value.trim(),
     parameter: row.querySelector('[data-report-field="parameter"]').value.trim(),
   })).filter(row => row.item || row.parameter);
+}
+
+function rawReportRows() {
+  return [...$('report-rows').rows].map(row => ({
+    item:row.querySelector('[data-report-field="item"]').value,
+    parameter:row.querySelector('[data-report-field="parameter"]').value,
+  }));
+}
+
+async function saveReportTemplate() {
+  const result = await post('/api/config', {...config, report_template:collectReportRows()});
+  if (result.ok) $('report-dialog').close();
 }
 
 function updateCommandPreview() {
@@ -1965,12 +2138,12 @@ document.addEventListener('DOMContentLoaded', () => {
   $('jog-speed').addEventListener('input', () => {
     speedDirty = true;
     $('jog-speed').classList.add('pending-write');
-    $('speed-status').textContent = 'Edited — press OK to write 40001–40002';
+    $('speed-status').textContent = 'Edited — press OK to apply';
   });
-  $('disp-zero-btn').addEventListener('click', () => zeroMetric('m-disp', 'DISP'));
-  $('bext-zero-btn').addEventListener('click', () => zeroMetric('m-bext', 'BEXT'));
-  $('load-zero-btn').addEventListener('click', () => zeroMetric('m-load', (config && config.load_channel) || 'LOAD1'));
-  $('strain-zero-btn').addEventListener('click', () => zeroMetric('m-strain', (config && config.strain_channel) || 'DISP'));
+  $('disp-zero-btn').addEventListener('click', () => tareChannel('DISP'));
+  $('bext-zero-btn').addEventListener('click', () => tareChannel('BEXT'));
+  $('load-zero-btn').addEventListener('click', () => tareChannel('LOAD1'));
+  $('strain-zero-btn').addEventListener('click', () => tareChannel((config && config.strain_channel) || 'DISP'));
   $('calibration-btn').addEventListener('click', () => $('calibration-dialog').showModal());
   loadCalibrationRows();
   $('calibration-rows').addEventListener('input', event => {
@@ -2030,11 +2203,12 @@ document.addEventListener('DOMContentLoaded', () => {
     saveCalibrationRows();
     notice('Control Setup saved');
   });
-  $('calibration-disp-zero-btn').addEventListener('click', () => zeroMetric('m-disp', 'DISP'));
-  $('calibration-bext-zero-btn').addEventListener('click', () => zeroMetric('m-bext', 'BEXT'));
-  $('calibration-load-zero-btn').addEventListener('click', () => zeroMetric('m-load', (config && config.load_channel) || 'LOAD1'));
-  $('calibration-strain-zero-btn').addEventListener('click', () => zeroMetric('m-strain', (config && config.strain_channel) || 'DISP'));
-  $('tare-btn').addEventListener('click', () => post('/api/command', {name:'tare', channel:$('tare-channel').value}));
+  $('calibration-disp-zero-btn').addEventListener('click', () => tareChannel('DISP'));
+  $('calibration-bext-zero-btn').addEventListener('click', () => tareChannel('BEXT'));
+  $('calibration-load-zero-btn').addEventListener('click', () => tareChannel('LOAD1'));
+  $('tare-channel').addEventListener('change', () => { if (state) render(state); });
+  $('calibration-strain-zero-btn').addEventListener('click', () => tareChannel((config && config.strain_channel) || 'DISP'));
+  $('tare-btn').addEventListener('click', () => tareChannel($('tare-channel').value));
   $('specimen-btn').addEventListener('click', openSpecimen);
   $('edit-specimen-inline').addEventListener('click', openSpecimen);
   $('system-btn').addEventListener('click', () => { updateSystemDetails(); initCurveColorSetup(); $('system-dialog').showModal(); });
@@ -2047,6 +2221,19 @@ document.addEventListener('DOMContentLoaded', () => {
   $('overlay-select-all-btn').addEventListener('click', () => setAllOverlayCurvesVisible(true));
   $('overlay-deselect-all-btn').addEventListener('click', () => setAllOverlayCurvesVisible(false));
   $('report-btn').addEventListener('click', openReport);
+  $('report-add-row').addEventListener('click', () => {
+    const rows = rawReportRows();
+    if (rows.length >= 50) return notice('Report templates allow up to 50 rows.', true);
+    rows.push({item:'', parameter:''});
+    renderReportRows(rows);
+  });
+  $('report-rows').addEventListener('click', event => {
+    const button = event.target.closest('.report-delete-row');
+    if (!button) return;
+    const rows = rawReportRows();
+    rows.splice([...$('report-rows').rows].indexOf(button.closest('tr')), 1);
+    renderReportRows(rows);
+  });
   $('main-download-excel-btn').addEventListener('click', downloadExcelReport);
   $('report-download')?.addEventListener('click', downloadExcelReport);
   $('report-derive-btn')?.addEventListener('click', () => {
@@ -2063,8 +2250,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('report-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const result = await post('/api/config', {...config, report_template: collectReportRows()});
-    if (result.ok) $('report-dialog').close();
+    await saveReportTemplate();
   });
   $('chart-form').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -2128,5 +2314,494 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('resize', () => { if (state) renderCharts(state); });
 });
 
+// Calibration is isolated from the live test data and all motion commands.
+(() => {
+  const el = key => document.getElementById('cells-' + key);
+  const dialog = el('dialog');
+  if (!dialog || !el('open')) return;
+  let openFromLink = new URLSearchParams(window.location.search).get('view') === 'load-cells';
+  const normalInfo = el('info').textContent;
+  const previewRows = [];
+  let manualPreview = false;
+  const choices = [...el('choices').querySelectorAll('button')];
+  const reads = [...dialog.querySelectorAll('[data-read]')];
+  const points = ['zero', 'span', 'reference', 'check', 'expected'];
+  const source = () => el('mode').value === 'manual' ? 'manual' : el('order').value;
+  const sourceName = {manual:'Manual', high:'40004 · ABCD', low:'40004 · CDAB'};
+  const fmtValue = n => Number(n.toPrecision(7)).toString();
+  const label = kg => kg.toLocaleString('en-US') + ' kg';
+  const channelRows = [...dialog.querySelectorAll('#cells-channel-table tbody tr')];
+  let capacity = null, rows = [], busy = false, review = null, wasConnected = false;
+  let tableEditMode = false;
+  // Temporary baseline for the current reading only. Never sent to the PLC or saved.
+  let tareRaw = null;
 
+  function blocked() {
+    return !state || state.recording || activeCalibrationRun || calibrationLotFlow ||
+      sequence?.running || (state.connected && (state.modbus?.forward || state.modbus?.reverse));
+  }
 
+  function message(text, error = false) {
+    el('status').textContent = text;
+    el('status').classList.toggle('cells-error', error);
+  }
+
+  function updateControls() {
+    const locked = busy || !!blocked();
+    const manual = source() === 'manual';
+    const enabled = !locked && el('confirm').checked;
+    for (const button of choices) {
+      button.disabled = locked;
+      button.setAttribute('aria-pressed', Number(button.dataset.kg) === capacity);
+    }
+    el('confirm').disabled = locked || !capacity;
+    el('work').disabled = !enabled;
+    const equationReady = enabled && Number.isFinite(el('standard-value').valueAsNumber) &&
+      Number.isFinite(el('software-value').valueAsNumber) && Number.isFinite(el('old-input').valueAsNumber);
+    el('order-label').hidden = manual;
+    el('order').disabled = !state?.connected;
+    el('tare').disabled = !enabled || (manual
+      ? !Number.isFinite(el('sample').valueAsNumber) : !source() || !state?.connected);
+    el('tare').title = manual ? 'Zero the current manual reading' : 'Take a fresh PLC reading and use it as zero';
+    for (const button of reads) {
+      button.hidden = manual;
+      button.disabled = !source() || !state?.connected;
+      el(button.dataset.read).readOnly = !manual;
+    }
+    el('hint').textContent = manualPreview ? 'Enter samples manually. Export the history before closing or refreshing this tab.'
+      : manual ? 'Enter raw PLC readings. Manual profiles are stored separately from PLC captures.'
+      : !state?.connected ? 'Connect the PLC from the main toolbar for capture, or select Manual entry.'
+      : !source() ? 'Confirm word order with your PLC programmer before reading. Each Read button takes one sample.'
+      : 'Read each point once the raw signal is stable. Readings are snapshots.';
+    el('review').disabled = !equationReady || !source();
+    el('save').disabled = !enabled || !review || !el('reviewed').checked;
+    el('reset').disabled = busy;
+    el('export').disabled = rows.length === 0;
+  }
+
+  function invalidate() {
+    review = null;
+    el('reviewed').checked = false;
+    el('approval').hidden = true;
+    for (const key of ['factor','measured','error']) el(key).textContent = '—';
+    const standard = el('expected').valueAsNumber;
+    el('standard').textContent = Number.isFinite(standard) ? fmtValue(standard) + ' N' : '—';
+    message('');
+  }
+
+  function updateChannelTable() {
+    const saved = rows.find(r => r.capacity === capacity && r.source === source());
+    let stored = {};
+    try { stored = JSON.parse(localStorage.getItem('cts-load-cell-table-' + capacity) || '{}'); } catch (_) { stored = {}; }
+    for (const row of channelRows) {
+      const channel = row.dataset.channel;
+      const cells = row.cells;
+      const defaults = {
+        range: channel.startsWith('LOAD') && capacity ? String(capacity) : '',
+        factor: channel === 'LOAD1' && saved ? fmtValue(saved.factor) : '',
+      };
+      for (const [index, key] of [[2, 'range'], [3, 'factor']]) {
+        let input = cells[index].querySelector('input');
+        if (!input) {
+          input = document.createElement('input');
+          input.type = 'number'; input.step = 'any'; input.dataset.tableKey = key;
+          cells[index].replaceChildren(input);
+          input.addEventListener('input', () => {
+            if (tableEditMode) el('table-save').disabled = false;
+          });
+        }
+        input.value = stored[channel]?.[key] ?? defaults[key];
+        input.disabled = !tableEditMode || !capacity;
+        input.placeholder = '—';
+      }
+    }
+    el('table-edit').disabled = !capacity || busy;
+    el('table-save').disabled = !tableEditMode || !capacity;
+  }
+
+  function saveChannelTable() {
+    if (!capacity) return;
+    const table = {};
+    for (const row of channelRows) {
+      table[row.dataset.channel] = {
+        range: row.cells[2].querySelector('input')?.value || '',
+        factor: row.cells[3].querySelector('input')?.value || '',
+      };
+    }
+    localStorage.setItem('cts-load-cell-table-' + capacity, JSON.stringify(table));
+    tableEditMode = false;
+    updateChannelTable();
+    message('Sensor channel table saved for ' + label(capacity) + '.');
+  }
+
+  function syncEquationBaseline() {
+    const saved = rows.find(r => r.capacity === capacity && r.source === source());
+    if (!Number.isFinite(el('old-input').valueAsNumber) || el('old-input').dataset.auto === 'true') {
+      el('old-input').value = saved ? fmtValue(saved.factor) : '1';
+      el('old-input').dataset.auto = 'true';
+    }
+    updateChannelTable();
+  }
+
+  function calculateEquationPreview() {
+    const standard = el('standard-value').valueAsNumber;
+    const software = el('software-value').valueAsNumber;
+    const oldFactor = el('old-input').valueAsNumber;
+    const factor = standard > 0 && software > 0 && oldFactor > 0 ? standard / software * oldFactor : NaN;
+    el('new-coefficient').textContent = Number.isFinite(factor) ? fmtValue(factor) : '—';
+    el('factor').textContent = Number.isFinite(factor) ? fmtValue(factor) : '—';
+    el('measured').textContent = Number.isFinite(standard) ? fmtValue(standard) + ' N' : '—';
+    el('error').textContent = standard > 0 && Number.isFinite(software)
+      ? fmtValue((software - standard) / standard * 100) + '%' : '—';
+    updateControls();
+  }
+
+  function preview() {
+    const saved = rows.find(r => r.capacity === capacity && r.source === source());
+    const ready = el('confirm').checked && !!source();
+    el('preview').hidden = !ready;
+    el('old').textContent = saved ? fmtValue(saved.factor) : ready ? 'None saved' : '—';
+    const raw = el('sample').valueAsNumber;
+    const unit = saved ? ' N' : ' raw';
+    const value = (raw - (tareRaw ?? saved?.zero ?? 0)) * (saved?.factor ?? 1);
+    el('force').textContent = Number.isFinite(value) ? fmtValue(value) + unit : '—';
+    el('force').title = saved ? 'Saved ' + new Date(saved.saved).toLocaleString() : 'Uncalibrated raw units';
+    el('untare').hidden = tareRaw === null;
+    el('tare-info').classList.toggle('tared', tareRaw !== null);
+    const basis = saved ? 'Using the saved coefficient.' : 'No saved coefficient. Readings are in raw units.';
+    const status = tareRaw === null ? 'Tare applies only to this display.'
+      : 'Tare active at ' + fmtValue(tareRaw) + ' raw. Calibration points are unchanged.';
+    el('tare-info').textContent = basis + ' ' + status;
+  }
+
+  function clearInputs() {
+    tareRaw = null;
+    for (const key of [...points,'sample']) el(key).value = '';
+    el('standard-value').value = '';
+    el('software-value').value = '';
+    el('new-coefficient').textContent = '—';
+    el('old-input').dataset.auto = 'true';
+    invalidate();
+    syncEquationBaseline();
+    preview();
+    updateControls();
+  }
+
+  function selectCell(kg, persist = false) {
+    capacity = kg;
+    if (persist && kg) {
+      config.load_cell_capacity_kg = kg;
+      post('/api/config', {...config, load_cell_capacity_kg: kg}, true).catch(() => {});
+    }
+    el('confirm').checked = false;
+    el('confirm-text').textContent = kg ? 'I confirm the ' + label(kg) + ' cell is physically connected to the M02.'
+      : 'Choose a cell above to confirm its connection.';
+    clearInputs();
+    syncEquationBaseline();
+  }
+
+  function showHistory(records) {
+    // Derive the previous coefficient in save order, including older history files.
+    const prior = new Map();
+    rows = records.map(r => {
+      const key = r.capacity + '/' + r.source;
+      const previous = prior.get(key);
+      prior.set(key, r.factor);
+      return {...r, previous};
+    }).reverse();
+    for (const button of choices) {
+      const last = rows.find(r => r.capacity === Number(button.dataset.kg));
+      button.querySelector('small').textContent = last ? sourceName[last.source] + ' · ' + new Date(last.saved).toLocaleDateString() : 'No profile saved';
+    }
+    el('rows').replaceChildren();
+    for (const r of rows) {
+      const tr = el('rows').insertRow();
+      for (const v of [new Date(r.saved).toLocaleString(), r.capacity, sourceName[r.source],
+        r.zero ?? '—', r.previous == null ? '—' : fmtValue(r.previous), fmtValue(r.factor),
+        fmtValue(r.expected ?? r.standard_value), fmtValue(r.measured), fmtValue(r.error) + '%']) tr.insertCell().textContent = v;
+    }
+    if (!rows.length) el('rows').insertRow().insertCell().textContent = 'No saved calibrations';
+    syncEquationBaseline();
+    preview();
+  }
+
+  function inputs() {
+    return {capacity, confirmed:el('confirm').checked, source:source(),
+      equation_mode:true,
+      standard_value:el('standard-value').valueAsNumber,
+      software_value:el('software-value').valueAsNumber,
+      old_coefficient:el('old-input').valueAsNumber,
+      ...Object.fromEntries(points.map(k => [k, el(k).valueAsNumber]))};
+  }
+
+  // A running pre-upgrade server can serve the latest app.js before its next restart.
+  // Keep practice data in this tab only. Never substitute it for saved PLC profiles.
+  function previewResult(action, body) {
+    if (action === 'history') return {ok:true, rows:previewRows};
+    const {capacity, source, confirmed, zero, span, reference, check, expected} = body;
+    if (body.equation_mode === true && confirmed && ['review','save'].includes(action)) {
+      const standard = Number(body.standard_value), software = Number(body.software_value), oldFactor = Number(body.old_coefficient);
+      if (!(standard > 0 && software > 0 && oldFactor > 0)) throw new Error('Enter positive standard value, software value and old coefficient.');
+      const factor = standard / software * oldFactor;
+      const result = {...body, factor, measured:standard, error:(software - standard) / standard * 100};
+      if (action === 'save') previewRows.push({...result, saved:new Date().toISOString()});
+      return {ok:true, rows:previewRows, result};
+    }
+    if (source !== 'manual' || !confirmed || !['review','save'].includes(action))
+      throw new Error('Only manual preview is available until the dashboard restarts.');
+    if (![zero,span,reference,check,expected].every(Number.isFinite) ||
+        !(expected > 0 && expected < reference && reference <= capacity * 9.80665))
+      throw new Error('Enter all readings and a positive check value below the span within the cell rating.');
+    const factor = reference / (span - zero);
+    const measured = (check - zero) * factor;
+    const error = (measured - expected) / expected * 100;
+    if (!factor || ![factor,measured,error].every(Number.isFinite))
+      throw new Error('Enter distinct zero and span readings within range.');
+    const result = {...body, factor, measured, error};
+    if (action === 'save') previewRows.push({...result, saved:new Date().toISOString()});
+    return {ok:true, rows:previewRows, result};
+  }
+
+  async function calibrationRequest(action, body) {
+    if (!manualPreview) {
+      const response = await fetch('/api/load-cells', {
+        method:'POST', headers:{'Content-Type':'application/json','X-CTS-Token':token},
+        body:JSON.stringify({...body, action, reviewed:el('reviewed').checked})
+      });
+      if (response.status !== 404 || action !== 'history') return response.json();
+      manualPreview = true;
+      el('mode').value = 'manual';
+      el('mode').disabled = true;
+      el('info').textContent = 'Manual preview only. The running server needs a restart for PLC readings and permanent profiles. Changes stay in this tab.';
+      el('save').textContent = 'Save in tab';
+    }
+    return previewResult(action, body);
+  }
+
+  async function request(action, target, tare = false) {
+    if (busy || (action !== 'history' && blocked())) return;
+    const body = inputs();
+    if (action === 'save' && (review !== JSON.stringify(body) || !el('reviewed').checked)) return;
+    if (action === 'read') {
+      el(target).value = '';
+      if (target === 'sample') preview();
+      else invalidate();
+    }
+    busy = true;
+    updateControls();
+    message('Working…');
+    try {
+      const reply = await calibrationRequest(action, body);
+      if (!reply.ok) throw new Error(reply.message);
+      if (!dialog.open) return;
+      message('');
+      if (action === 'history') showHistory(reply.rows);
+      if (action === 'read' && !blocked() && el('confirm').checked) {
+        if (!Number.isFinite(reply.raw)) throw new Error('The PLC did not return a valid reading.');
+        el(target).value = reply.raw;
+        if (tare) tareRaw = reply.raw;
+        preview();
+        message((tare ? 'Tared' : 'Captured ' + target) + ' at ' + new Date().toLocaleTimeString() + '.');
+      }
+      if (action === 'review' && el('confirm').checked) {
+        review = JSON.stringify(body);
+        el('factor').textContent = fmtValue(reply.result.factor);
+        el('measured').textContent = fmtValue(reply.result.measured) + ' N';
+        el('error').textContent = fmtValue(reply.result.error) + '%';
+        el('approval').hidden = false;
+        message('Check the error before saving. The dashboard does not assign a pass or fail.');
+      }
+      if (action === 'save') {
+        showHistory(reply.rows);
+        clearInputs();
+        message((manualPreview ? 'Saved in this tab only. ' : 'Saved ') + label(body.capacity) + ' · ' + sourceName[body.source] + '. Use a new reading to check the saved profile.');
+      }
+    } catch (error) {
+      message(error instanceof TypeError ? 'Could not reach the dashboard. Check the server and reopen Load Cells.' : error.message, true);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+
+  el('open').addEventListener('click', () => {
+    if (busy) return notice('Wait for the current calibration request to finish.', true);
+    if (dialog.open) return;
+    openFromLink = false;
+    wasConnected = !!state?.connected;
+    manualPreview = false;
+    el('info').textContent = normalInfo;
+    el('save').textContent = 'Save profile';
+    el('mode').disabled = false;
+    el('mode').value = 'plc';
+    el('order').value = '';
+    el('log').open = false;
+    tableEditMode = false;
+    showHistory([]);
+    selectCell(Number(config?.load_cell_capacity_kg) || null);
+    dialog.showModal();
+    request('history');
+  });
+  el('table-edit').addEventListener('click', () => {
+    if (!capacity) return;
+    tableEditMode = true;
+    updateChannelTable();
+    el('table-save').disabled = false;
+  });
+  el('table-save').addEventListener('click', saveChannelTable);
+  for (const button of choices) button.addEventListener('click', () => selectCell(Number(button.dataset.kg), true));
+  for (const key of ['mode','order','confirm']) el(key).addEventListener('change', clearInputs);
+  for (const key of points) el(key).addEventListener('input', () => { invalidate(); updateControls(); });
+  for (const key of ['standard-value','software-value']) el(key).addEventListener('input', calculateEquationPreview);
+  el('old-input').addEventListener('input', () => { el('old-input').dataset.auto = 'false'; calculateEquationPreview(); });
+  el('equation-calculate').addEventListener('click', () => {
+    calculateEquationPreview();
+    const standard = el('standard-value').valueAsNumber;
+    const software = el('software-value').valueAsNumber;
+    const oldFactor = el('old-input').valueAsNumber;
+    if (!(standard > 0 && software > 0 && oldFactor > 0)) {
+      message('Enter positive Standard value, Software value and Old coefficient.', true);
+      return;
+    }
+    if (!el('review').disabled) request('review');
+    else message('New coefficient calculated. Select and confirm the load cell to save it.');
+  });
+  for (const button of reads) button.addEventListener('click', () => request('read', button.dataset.read));
+  el('sample').addEventListener('input', () => { preview(); updateControls(); });
+  el('tare').addEventListener('click', () => {
+    if (busy || blocked() || !el('confirm').checked || !source()) return;
+    if (source() !== 'manual') return request('read', 'sample', true);
+    const raw = el('sample').valueAsNumber;
+    if (!Number.isFinite(raw)) return;
+    tareRaw = raw;
+    preview();
+    message('');
+  });
+  el('untare').addEventListener('click', () => {
+    tareRaw = null;
+    preview();
+    message('Tare cleared.');
+  });
+  el('reviewed').addEventListener('change', updateControls);
+  el('review').addEventListener('click', () => request('review'));
+  el('save').addEventListener('click', () => request('save'));
+  el('reset').addEventListener('click', clearInputs);
+  el('export').addEventListener('click', () => {
+    const lines = ['Time UTC,Capacity kg,Source,Raw zero,Raw span,Span standard value (N),Old coefficient,New coefficient,Raw check,Standard value (N),Software value (N),Error %'];
+    for (const r of rows) lines.push([r.saved,r.capacity,sourceName[r.source],r.zero ?? '',r.span ?? '',r.reference ?? r.standard_value ?? '',
+      r.previous,r.factor,r.check ?? '',r.expected ?? r.software_value ?? '',r.measured,r.error].join(','));
+    const link = document.createElement('a');
+    link.download = 'load-cell-calibration.csv';
+    link.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'}));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  });
+  window.updateLoadCellDialog = () => {
+    if (openFromLink && state) el('open').click();
+    if (!dialog.open) return;
+    if (blocked() || (wasConnected && !state?.connected && source() !== 'manual')) {
+      el('order').value = '';
+      selectCell(null);
+      message('Calibration paused. Check the PLC connection and finish any motion or recording.', true);
+    }
+    wasConnected = !!state?.connected;
+    updateControls();
+  };
+})();
+
+// Compact calibration demo shown in the Load Cells page.
+(() => {
+  const $demo = id => document.getElementById(id);
+  const dialog = document.getElementById('cells-dialog');
+  if (!dialog || !$demo('demo-calculate')) return;
+  const choices = [...dialog.querySelectorAll('[data-demo-cell]')];
+  const channelByCapacity = {'2000':'LOAD1','250':'LOAD2','50':'LOAD3'};
+  let capacity = '2000';
+  let liveForce = 1800;
+  let calculated = 1.09;
+  const format = value => Number(value).toFixed(4);
+  const step = index => [...dialog.querySelectorAll('.cells-demo-steps li')].forEach((item, i) => {
+    item.classList.toggle('active', i === index);
+    item.classList.toggle('complete', i < index);
+  });
+  function calculate() {
+    const standard = $demo('demo-standard').valueAsNumber;
+    const captured = $demo('demo-captured').valueAsNumber;
+    const old = $demo('demo-old-coefficient').valueAsNumber;
+    if (!(Number.isFinite(standard) && standard > 0 && Number.isFinite(captured) && captured !== 0 && Number.isFinite(old) && old > 0)) {
+      $demo('demo-message').textContent = 'Enter a positive standard force, a nonzero captured force, and an old coefficient.';
+      calculated = NaN;
+      $demo('demo-new-coefficient').textContent = '—';
+      return false;
+    }
+    calculated = standard / captured * old;
+    $demo('demo-equation').textContent = `${standard} ÷ ${captured} × ${format(old)} = ${format(calculated)}`;
+    $demo('demo-new-coefficient').textContent = format(calculated);
+    $demo('demo-message').textContent = '';
+    step(1);
+    return true;
+  }
+  choices.forEach(button => button.addEventListener('click', () => {
+    capacity = button.dataset.demoCell;
+    choices.forEach(choice => {
+      choice.classList.toggle('selected', choice === button);
+      choice.setAttribute('aria-pressed', String(choice === button));
+    });
+    const channel = channelByCapacity[capacity];
+    $demo('demo-save').textContent = `Save coefficient for ${channel.replace('LOAD','LOAD-')}`;
+    const saved = localStorage.getItem(`cts-demo-coefficient-${channel}`);
+    $demo(`demo-factor-${channel}`).textContent = saved || '—';
+    $demo('demo-old-coefficient').value = saved || '1.0000';
+    calculated = NaN;
+    $demo('demo-new-coefficient').textContent = '—';
+    $demo('demo-message').textContent = '';
+    step(0);
+  }));
+  $demo('demo-capture').addEventListener('click', () => {
+    $demo('demo-captured').value = String(liveForce);
+    $demo('demo-message').textContent = 'Live force captured.';
+    step(0);
+  });
+  $demo('demo-calculate').addEventListener('click', calculate);
+  $demo('demo-save').addEventListener('click', () => {
+    if (!Number.isFinite(calculated) && !calculate()) return;
+    const channel = channelByCapacity[capacity];
+    localStorage.setItem(`cts-demo-coefficient-${channel}`, format(calculated));
+    localStorage.removeItem(`cts-demo-cleared-${channel}`);
+    $demo(`demo-factor-${channel}`).textContent = format(calculated);
+    $demo('demo-message').textContent = `Coefficient saved for ${channel.replace('LOAD','LOAD-')}.`;
+    step(2);
+  });
+  $demo('demo-verify').addEventListener('click', () => {
+    if (!Number.isFinite(calculated) && !calculate()) return;
+    $demo('demo-message').textContent = 'Verification ready. Apply the reference load to verify this coefficient.';
+    step(3);
+  });
+  for (const id of ['demo-standard','demo-captured','demo-old-coefficient']) $demo(id).addEventListener('input', () => { calculated = NaN; });
+  dialog.querySelectorAll('[data-demo-clear]').forEach(button => button.addEventListener('click', () => {
+    const channel = button.dataset.demoClear;
+    localStorage.removeItem(`cts-demo-coefficient-${channel}`);
+    localStorage.setItem(`cts-demo-cleared-${channel}`, '1');
+    $demo(`demo-factor-${channel}`).textContent = '—';
+    if (channelByCapacity[capacity] === channel) {
+      $demo('demo-old-coefficient').value = '1.0000';
+      $demo('demo-new-coefficient').textContent = '—';
+      calculated = NaN;
+      step(0);
+    }
+    $demo('demo-message').textContent = `Coefficient cleared for ${channel.replace('LOAD','LOAD-')}.`;
+  }));
+  window.updateCellsDemo = snapshot => {
+    const connected = snapshot.connected === true && Number.isFinite(Number(snapshot.modbus?.load));
+    liveForce = connected ? Number(snapshot.modbus.load) : 1800;
+    $demo('demo-live-force').textContent = new Intl.NumberFormat('en-US', {maximumFractionDigits:0}).format(liveForce);
+    $demo('cells-demo-connection').textContent = connected ? 'PLC connected · M02 online' : 'Demo data · PLC offline';
+  };
+  for (const capacityKg of Object.keys(channelByCapacity)) {
+    const channel = channelByCapacity[capacityKg];
+    const saved = localStorage.getItem(`cts-demo-coefficient-${channel}`);
+    if (saved) $demo(`demo-factor-${channel}`).textContent = saved;
+    else if (localStorage.getItem(`cts-demo-cleared-${channel}`)) $demo(`demo-factor-${channel}`).textContent = '—';
+  }
+  calculate();
+})();

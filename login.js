@@ -27,7 +27,8 @@ form.addEventListener('submit', async (event) => {
     });
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.message || 'Sign-in failed. Please try again.');
-    window.location.replace('/');
+    window.location.replace(new URLSearchParams(window.location.search).get('view') === 'load-cells'
+      ? '/?view=load-cells' : '/');
   } catch (error) {
     errorBox.textContent = error.message || 'The dashboard could not be reached. Try again.';
     errorBox.hidden = false;
